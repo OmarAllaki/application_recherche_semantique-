@@ -1,21 +1,14 @@
 import sys
 import json
-import warnings
 from sentence_transformers import SentenceTransformer
-
-
-warnings.filterwarnings("ignore")
-
 
 model = SentenceTransformer('all-mpnet-base-v2')
 
-def get_query_embedding(query):
-    
-    embedding = model.encode(query)
-    return embedding.tolist()
-
 if __name__ == "__main__":
-   
+    if len(sys.argv) < 2:
+        print(json.dumps([]))
+        sys.exit(1)
+        
     query = sys.argv[1]
-    vector = get_query_embedding(query)
+    vector = model.encode(query).tolist()
     print(json.dumps(vector))

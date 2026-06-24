@@ -6,111 +6,180 @@ const { Pool } = require('pg');
 const { MongoClient } = require('mongodb');
 const { Queue } = require('bullmq');
 const Redis = require('ioredis');
-const { execSync } = require('child_process');
-const { generateAnswer } = require('./ai/summarizer'); 
+const cors = require('cors');
+
+// Import des controllers et middlewares
+const { search } = require('./controllers/searchController');
+const { ask } = require('./controllers/askController');
+const { indexDocuments } = require('./controllers/indexController');
+const errorHandler = require('./middleware/errorHandler');
+
 
 const app = express();
-app.use(express.json());
 const upload = multer({ dest: 'uploads/' });
 
-const pgPool = new Pool({
-    connectionString: 'postgres://user:password@127.0.0.1:5433/semantic_search'
-});
+// Connexions
+const pgPool = new Pool({ connectionString: 'postgres://user:password@127.0.0.1:5433/semantic_search' });
 const mongoClient = new MongoClient('mongodb://localhost:27017');
 const redisConnection = new Redis({ host: '127.0.0.1', port: 6379, maxRetriesPerRequest: null });
 const ingestionQueue = new Queue('ingestion', { connection: redisConnection });
 
 let db;
+async function ensureSchema() {
+    await pgPool.query("ALTER TABLE documents ADD COLUMN IF NOT EXISTS status text DEFAULT 'pending'");
+    await pgPool.query("ALTER TABLE documents ADD COLUMN IF NOT EXISTS error_message text");
+    await pgPool.query("ALTER TABLE documents ADD COLUMN IF NOT EXISTS file_path text");
+}
+
+
 async function init() {
     try {
         await mongoClient.connect();
         db = mongoClient.db('semantic_db');
         await pgPool.query('SELECT 1');
-        console.log('Connecté à PostgreSQL (5433), MongoDB et Redis');
-    } catch (err) { console.error(' Erreur de connexion:', err); }
+        await ensureSchema();
+        console.log('✅ Connecté aux services (PG, Mongo, Redis)');
+    } catch (err) { console.error('❌ Erreur de connexion:', err); }
 }
 init();
 
+app.use(cors()); // Permet au frontend d'appeler le backend
+app.use(express.json());
 
-app.get('/api/ask', async (req, res) => {
+// --- ROUTES AUTH ---
+const authRoutes = require('./routes/authRoutes');
+app.use('/api/auth', authRoutes);
+
+// --- ROUTES RAG ---
+app.post('/api/search', search);
+app.get('/api/ask', ask);
+
+// Trigger re-indexation for pending documents
+app.post('/api/documents/index', indexDocuments);
+
+// Trigger re-indexation for a single document
+app.post('/api/documents/:id/index', async (req, res) => {
     try {
-        const question = req.query.q;
-        if (!question) return res.status(400).json({ error: "La question est requise" });
+        const { id } = req.params;
+        const { rows } = await pgPool.query(
+            'SELECT id, file_path FROM documents WHERE id = $1::uuid',
+            [id]
+        );
 
-        
-        const safeQuery = question.replace(/"/g, '\\"');
-        const output = execSync(`python ./ai/search.py "${safeQuery}"`, { encoding: 'utf-8' });
-        const queryVector = JSON.parse(output);
+        const filePath = rows[0].file_path;
 
-        const sql = `
-            SELECT content FROM document_chunks 
-            ORDER BY embedding <=> $1 
-            LIMIT 3;
-        `;
-        const result = await pgPool.query(sql, [JSON.stringify(queryVector)]);
-        const context = result.rows.map(r => r.content).join("\n\n");
+        if (!rows.length) return res.status(404).json({ error: 'Document non trouvé' });
+        if (!filePath) return res.status(400).json({ error: 'file_path manquant pour ce document' });
 
-        const answer = await generateAnswer(question, context);
 
-        res.json({
-            question,
-            answer,
-            sources: result.rows
-        });
+        await ingestionQueue.add(
+            'process-document',
+            { documentId: id, force: true, filePath },
+            { jobId: `reindex-${id}` }
+        );
+
+        return res.status(202).json({ message: 'Indexation relancée pour 1 document.' });
     } catch (err) {
-        console.error("Erreur RAG :", err);
-        res.status(500).json({ error: 'Erreur lors de la génération de la réponse' });
+        console.error('[Index single Error]', err);
+        res.status(500).json({ error: 'Erreur lors de l\'indexation', details: err.message });
     }
 });
 
 
-app.get('/api/search', async (req, res) => {
-    try {
-        const query = req.query.q;
-        if (!query) return res.status(400).json({ error: "La question est requise" });
-        const safeQuery = query.replace(/"/g, '\\"');
-        const output = execSync(`python ./ai/search.py "${safeQuery}"`, { encoding: 'utf-8' });
-        const queryVector = JSON.parse(output);
-        const sql = `SELECT content, 1 - (embedding <=> $1) AS similarity FROM document_chunks ORDER BY similarity DESC LIMIT 3;`;
-        const result = await pgPool.query(sql, [JSON.stringify(queryVector)]);
-        res.json({ question: query, results: result.rows });
-    } catch (err) { res.status(500).json({ error: 'Erreur recherche' }); }
-});
 
 
-app.post('/api/documents', upload.single('file'), async (req, res) => {
-    if (!req.file) return res.status(400).json({ error: 'Aucun fichier' });
-    const documentId = uuidv4();
+// --- ROUTES DOCUMENTS (CRUD) ---
+
+// 1. UPLOAD (Create)
+app.post('/api/documents', upload.single('file'), async (req, res, next) => {
     try {
+        if (!req.file) return res.status(400).json({ error: "Fichier requis" });
+        const documentId = uuidv4();
         await db.collection('raw_documents').insertOne({ document_id: documentId, filename: req.file.originalname, status: 'pending', created_at: new Date() });
-        await pgPool.query('INSERT INTO documents (id, filename, mime_type, byte_size, mongo_raw_id) VALUES ($1, $2, $3, $4, $5)',
-            [documentId, req.file.originalname, req.file.mimetype, req.file.size, documentId]);
+    // Stocke aussi le chemin local pour les re-indexations
+    await pgPool.query(
+            `INSERT INTO documents (id, filename, mime_type, byte_size, status, file_path)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [documentId, req.file.originalname, req.file.mimetype, req.file.size, 'pending', req.file.path]
+        );
         
-        await ingestionQueue.add('process-document', { documentId, filePath: req.file.path }, {
-            jobId: documentId, attempts: 3, backoff: { type: 'exponential', delay: 5000 }
-        });
-        res.status(202).json({ id: documentId, status: 'pending' });
-    } catch (err) { res.status(500).json({ error: 'Erreur serveur' }); }
+        await ingestionQueue.add('process-document', { documentId, filePath: req.file.path }, { jobId: documentId });
+
+        res.status(202).json({ id: documentId, filename: req.file.originalname, status: 'pending' });
+    } catch (err) { next(err); }
 });
 
-
-app.get('/api/documents/:id/status', async (req, res) => {
+// 2. LISTER TOUT (Read)
+app.get('/api/documents', async (req, res, next) => {
     try {
-        const job = await ingestionQueue.getJob(req.params.id);
-        const state = job ? await job.getState() : 'not_found';
-        res.json({ status: state });
-    } catch (err) { res.status(500).json({ error: 'Erreur statut' }); }
+        const { rows } = await pgPool.query(`
+            SELECT d.*, COUNT(c.*)::int AS chunk_count
+            FROM documents d
+            LEFT JOIN chunks c ON c.document_id::text = d.id::text
+            GROUP BY d.id
+            ORDER BY d.created_at DESC
+        `);
+        res.json(rows);
+    } catch (err) { next(err); }
 });
 
-app.get('/api/documents', async (req, res) => {
-    const { rows } = await pgPool.query('SELECT * FROM documents');
-    res.json(rows);
+// 3. RÉCUPÉRER UN SEUL DOC (Read by ID)
+app.get('/api/documents/:id', async (req, res, next) => {
+    try {
+        const { rows } = await pgPool.query(`
+            SELECT d.*, COUNT(c.*)::int AS chunk_count
+            FROM documents d
+            LEFT JOIN chunks c ON c.document_id::text = d.id::text
+            WHERE d.id = $1
+            GROUP BY d.id
+        `, [req.params.id]);
+        if (rows.length === 0) return res.status(404).json({ error: "Document introuvable" });
+        res.json(rows[0]);
+    } catch (err) { next(err); }
 });
 
-app.delete('/api/documents/:id', async (req, res) => {
-    await pgPool.query('DELETE FROM documents WHERE id = $1', [req.params.id]);
-    await db.collection('raw_documents').deleteOne({ document_id: req.params.id });
-    res.json({ message: "Suppression réussie" });
+// 4. MODIFIER LES METADONNEES (Update)
+app.put('/api/documents/:id', async (req, res, next) => {
+    try {
+        const filename = String(req.body.filename || '').trim();
+        if (!filename) return res.status(400).json({ error: "Le nom du fichier est requis" });
+
+        const { rows } = await pgPool.query(
+            'UPDATE documents SET filename = $1 WHERE id = $2 RETURNING *',
+            [filename, req.params.id]
+        );
+
+        if (rows.length === 0) return res.status(404).json({ error: "Document non trouvé" });
+
+        await db.collection('raw_documents').updateOne(
+            { document_id: req.params.id },
+            { $set: { filename, updated_at: new Date() } }
+        );
+
+        res.json(rows[0]);
+    } catch (err) { next(err); }
 });
 
-app.listen(3000, () => console.log(' API RAG prête sur le port 3000'));
+// 4. SUPPRIMER (Delete)
+app.delete('/api/documents/:id', async (req, res, next) => {
+    try {
+        // Suppression des chunks (dépendance)
+        await pgPool.query('DELETE FROM chunks WHERE document_id::text = $1', [req.params.id]);
+        // Suppression du document
+        const result = await pgPool.query('DELETE FROM documents WHERE id = $1', [req.params.id]);
+        // Suppression dans MongoDB
+        await db.collection('raw_documents').deleteOne({ document_id: req.params.id });
+        
+        if (result.rowCount === 0) return res.status(404).json({ error: "Document non trouvé" });
+        res.json({ message: "Document supprimé avec succès" });
+    } catch (err) { next(err); }
+});
+
+// --- MONITORING ---
+app.get('/health', async (req, res) => {
+    const redisStatus = await redisConnection.ping();
+    res.json({ status: 'ok', services: { redis: redisStatus, db: 'connected' } });
+});
+
+app.use(errorHandler);
+app.listen(3000, () => console.log('🚀 Serveur API RAG prêt sur le port 3000'));
