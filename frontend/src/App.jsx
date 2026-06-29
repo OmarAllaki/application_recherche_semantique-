@@ -1,51 +1,31 @@
-// frontend/src/App.jsx
-
+import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-
-// Layouts & Pages
-import DashboardLayout from './layouts/DashboardLayout';
+import 'bootstrap/dist/css/bootstrap.min.css';
+import './index.css';
 import Login from './pages/Login';
 import Register from './pages/Register';
-import ForgotPassword from './pages/ForgotPassword';
 import Dashboard from './pages/Dashboard';
+import Upload from './pages/Upload';
 import Search from './pages/Search';
 import Chatbot from './pages/Chatbot';
-import Upload from './pages/Upload';
+import DocumentView from './pages/DocumentView';
 
-
-// Fonction pour vérifier la session utilisateur
-const isAuthenticated = () => !!localStorage.getItem('token');
-
-// Composant pour protéger les routes contre les accès non autorisés
-const ProtectedRoute = ({ children }) => {
-  return isAuthenticated() ? children : <Navigate to="/login" />;
+const PrivateRoute = ({ children }) => {
+  const token = localStorage.getItem('token');
+  return token ? children : <Navigate to="/login" />;
 };
 
 function App() {
   return (
     <BrowserRouter>
       <Routes>
-        {/* Pages publiques */}
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-
-        {/* Routes protégées (Accès réservé aux connectés) */}
-        <Route path="/" element={
-          <ProtectedRoute>
-            <DashboardLayout />
-          </ProtectedRoute>
-        }>
-          {/* Les sous-pages s'afficheront dans le <Outlet /> du DashboardLayout */}
-          <Route index element={<Navigate to="/dashboard" />} />
-          <Route path="dashboard" element={<Dashboard />} />
-          <Route path="search" element={<Search />} />
-          <Route path="upload" element={<Upload />} />
-          <Route path="chatbot" element={<Chatbot />} />
-        </Route>
-
-        {/* Redirection pour toute URL inconnue */}
-        <Route path="*" element={<Navigate to="/dashboard" />} />
+        <Route path="/" element={<PrivateRoute><Dashboard /></PrivateRoute>} />
+        <Route path="/upload" element={<PrivateRoute><Upload /></PrivateRoute>} />
+        <Route path="/search" element={<PrivateRoute><Search /></PrivateRoute>} />
+        <Route path="/chatbot" element={<PrivateRoute><Chatbot /></PrivateRoute>} />
+        <Route path="/documents/:id" element={<PrivateRoute><DocumentView /></PrivateRoute>} />
       </Routes>
     </BrowserRouter>
   );

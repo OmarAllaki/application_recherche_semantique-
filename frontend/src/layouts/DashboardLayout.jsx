@@ -1,81 +1,165 @@
-// frontend/src/layouts/DashboardLayout.jsx
+import React, { useState, useEffect } from 'react';
+import { useNavigate, Link, useLocation } from 'react-router-dom';
+import { 
+  LayoutDashboard, 
+  Upload, 
+  Search, 
+  MessageSquare, 
+  LogOut,
+  Menu,
+  X,
+  Zap,
+  Bell,
+  Settings,
+  HelpCircle,
+  FileText,
+  Sparkles
+} from 'lucide-react';
 
-import { Outlet, NavLink } from 'react-router-dom';
+const DashboardLayout = ({ children }) => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [loading, setLoading] = useState(true);
+  const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const user = JSON.parse(localStorage.getItem('user') || '{}');
 
-const DashboardLayout = () => {
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token) {
+      navigate('/login');
+    }
+    setLoading(false);
+  }, [navigate]);
+
+  const handleLogout = () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    navigate('/login');
+  };
+
+  if (loading) {
+    return (
+      <div className="d-flex justify-content-center align-items-center vh-100">
+        <div className="spinner-border text-primary" role="status">
+          <span className="visually-hidden">Chargement...</span>
+        </div>
+      </div>
+    );
+  }
+
+  const navItems = [
+    { path: '/', icon: LayoutDashboard, label: 'Tableau de bord', badge: null },
+    { path: '/upload', icon: Upload, label: 'Uploader', badge: null },
+    { path: '/search', icon: Search, label: 'Recherche', badge: null },
+    { path: '/chatbot', icon: MessageSquare, label: 'Chatbot RAG', badge: 'Nouveau' },
+  ];
+
+  const isActive = (path) => location.pathname === path;
+
   return (
-    <div className="flex min-h-screen bg-gray-50">
-      {/* Sidebar fixe */}
-      <aside className="w-64 border-r border-white/10 bg-slate-950/95 p-6 text-white">
-        <div className="mb-8">
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-teal-200">RAG Workspace</p>
-          <h1 className="mt-2 text-xl font-bold text-teal-300">RAG Manager</h1>
+    <div className="d-flex min-vh-100">
+      {/* Overlay mobile */}
+      <div 
+        className={`sidebar-overlay ${isMobileOpen ? 'show' : ''}`} 
+        onClick={() => setIsMobileOpen(false)}
+      />
+
+      {/* Sidebar */}
+      <aside className={`sidebar-modern ${isMobileOpen ? 'open' : ''}`}>
+        {/* Brand */}
+        <div className="sidebar-brand">
+          <div className="logo">
+            <div className="logo-icon">
+              <Zap size={24} className="text-white" />
+            </div>
+            <div>
+              <h1>Semantic</h1>
+              <span>Recherche RAG</span>
+            </div>
+          </div>
         </div>
 
-        <nav className="space-y-2">
-          <NavLink
-            to="/dashboard"
-            className={({ isActive }) =>
-              `group flex items-center justify-between rounded-xl px-3 py-2 transition ${
-                isActive
-                  ? 'bg-teal-500/15 text-teal-200'
-                  : 'text-slate-300 hover:bg-white/5 hover:text-white'
-              }`
-            }
-          >
-            <span className="font-medium">Tableau de bord</span>
-          </NavLink>
+        {/* Navigation */}
+        <nav className="sidebar-nav">
+          <div className="nav-section">Menu principal</div>
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = isActive(item.path);
+            return (
+              <Link
+                key={item.path}
+                to={item.path}
+                onClick={() => setIsMobileOpen(false)}
+                className={active ? 'active' : ''}
+              >
+                <Icon size={20} className="icon" />
+                <span>{item.label}</span>
+                {item.badge && (
+                  <span className="badge-count">{item.badge}</span>
+                )}
+                {active && (
+                  <span className="badge-dot" />
+                )}
+              </Link>
+            );
+          })}
 
-          <NavLink
-            to="/search"
-            className={({ isActive }) =>
-              `group flex items-center justify-between rounded-xl px-3 py-2 transition ${
-                isActive
-                  ? 'bg-teal-500/15 text-teal-200'
-                  : 'text-slate-300 hover:bg-white/5 hover:text-white'
-              }`
-            }
-          >
-            <span className="font-medium">Recherche</span>
-          </NavLink>
-
-          <NavLink
-            to="/upload"
-            className={({ isActive }) =>
-              `group flex items-center justify-between rounded-xl px-3 py-2 transition ${
-                isActive
-                  ? 'bg-teal-500/15 text-teal-200'
-                  : 'text-slate-300 hover:bg-white/5 hover:text-white'
-              }`
-            }
-          >
-            <span className="font-medium">Ajouter document</span>
-          </NavLink>
-
-          <NavLink
-            to="/chatbot"
-            className={({ isActive }) =>
-              `group flex items-center justify-between rounded-xl px-3 py-2 transition ${
-                isActive
-                  ? 'bg-teal-500/15 text-teal-200'
-                  : 'text-slate-300 hover:bg-white/5 hover:text-white'
-              }`
-            }
-          >
-            <span className="font-medium">Chatbot</span>
-          </NavLink>
+          <div className="nav-section">Support</div>
+          <a href="#" className="text-decoration-none">
+            <HelpCircle size={20} className="icon" />
+            <span>Aide</span>
+          </a>
+          <a href="#" className="text-decoration-none">
+            <Settings size={20} className="icon" />
+            <span>Paramètres</span>
+          </a>
         </nav>
 
-        <div className="mt-8 rounded-2xl border border-white/10 bg-white/5 p-4">
-          <p className="text-sm text-slate-200">Statut indexation</p>
-          <p className="mt-1 text-xs text-slate-400">Pipeline BullMQ</p>
+        {/* Footer */}
+        <div className="sidebar-footer">
+          <div className="user-card">
+            <div className="avatar">
+              {user.fullName ? user.fullName.charAt(0).toUpperCase() : 'U'}
+            </div>
+            <div className="user-info">
+              <div className="name">{user.fullName || 'Utilisateur'}</div>
+              <div className="email">{user.email || ''}</div>
+            </div>
+            <button onClick={handleLogout} className="logout-btn">
+              <LogOut size={18} />
+            </button>
+          </div>
         </div>
       </aside>
 
+      {/* Main content */}
+      <main className="flex-grow-1 p-4" style={{ marginLeft: '280px' }}>
+        {/* Top bar */}
+        <div className="d-flex justify-content-between align-items-center mb-4">
+          <div className="d-flex align-items-center gap-3">
+            <button 
+              className="btn btn-light d-lg-none p-2 rounded-3 shadow-sm"
+              onClick={() => setIsMobileOpen(true)}
+            >
+              <Menu size={20} />
+            </button>
+            <h5 className="fw-bold mb-0 d-none d-sm-block">Bienvenue, {user.fullName?.split(' ')[0] || 'Utilisateur'} 👋</h5>
+          </div>
+          <div className="d-flex align-items-center gap-3">
+            <button className="btn btn-light p-2 rounded-3 shadow-sm position-relative">
+              <Bell size={20} />
+              <span className="position-absolute top-0 start-100 translate-middle p-1 bg-danger rounded-circle border border-light" style={{ width: 8, height: 8 }} />
+            </button>
+            <div className="d-none d-sm-flex align-items-center gap-2">
+              <div className="avatar-sm bg-primary bg-gradient rounded-circle d-flex align-items-center justify-content-center text-white fw-bold" style={{ width: 32, height: 32, fontSize: 13 }}>
+                {user.fullName ? user.fullName.charAt(0).toUpperCase() : 'U'}
+              </div>
+              <span className="small fw-medium text-muted">{user.fullName || 'Utilisateur'}</span>
+            </div>
+          </div>
+        </div>
 
-      {/* Zone de contenu dynamique : C'EST LÀ QUE L'OUTLET EST CRUCIAL */}
-      <main className="flex-1 p-8">
-        <Outlet /> 
+        {children}
       </main>
     </div>
   );
