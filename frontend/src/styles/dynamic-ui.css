@@ -1,0 +1,57 @@
+/* Global dynamic utilities inspired by Tailwind composition. */
+:root {
+  --app-bg: #f8fafc;
+  --app-surface: #ffffff;
+  --app-border: rgba(15, 23, 42, 0.08);
+  --app-text: #0f172a;
+  --app-muted: #64748b;
+  --app-primary: #2563eb;
+  --app-accent: #65a30d;
+}
+
+.app-page {
+  width: min(100%, 1180px);
+}
+
+.app-surface {
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  box-shadow: 0 10px 35px rgba(15, 23, 42, 0.06);
+}
+
+.app-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  border-radius: 8px;
+  font-weight: 700;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.app-action:hover {
+  transform: translateY(-1px);
+}
+
+.app-focus-ring:focus,
+.app-focus-ring:focus-visible {
+  outline: none;
+  border-color: var(--app-primary) !important;
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12) !important;
+}
+
+.app-muted {
+  color: var(--app-muted);
+}
+
+@media (max-width: 768px) {
+  .app-page {
+    width: 100%;
+  }
+
+  .app-action {
+    min-height: 44px;
+  }
+}

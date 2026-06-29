@@ -3,6 +3,15 @@ from database import get_db_connection
 
 class Document:
     @staticmethod
+    def _document_filter(document_ids):
+        if not document_ids:
+            return "", []
+        clean_ids = [int(doc_id) for doc_id in document_ids if doc_id]
+        if not clean_ids:
+            return "", []
+        return " AND d.id = ANY(%s)", [clean_ids]
+
+    @staticmethod
     def get_by_id(doc_id):
         conn = get_db_connection()
         cur = conn.cursor()
@@ -47,25 +56,27 @@ class Document:
         conn.close()
 
     @staticmethod
-    def semantic_search(embedding, limit=30):
+    def semantic_search(embedding, limit=30, document_ids=None):
         conn = get_db_connection()
         cur = conn.cursor()
-        cur.execute("""
+        filter_sql, filter_params = Document._document_filter(document_ids)
+        cur.execute(f"""
             SELECT c.id, c.content, c.metadata, c.document_id, d.title, d.description,
                    1 - (c.embedding <=> %s::vector) AS similarity
             FROM chunks c
             JOIN documents d ON c.document_id = d.id
             WHERE d.status = 'indexed'
+              {filter_sql}
             ORDER BY c.embedding <=> %s::vector
             LIMIT %s
-        """, (embedding, embedding, limit))
+        """, [embedding, *filter_params, embedding, limit])
         results = cur.fetchall()
         cur.close()
         conn.close()
         return results
 
     @staticmethod
-    def force_keyword_search(keywords, limit=30):
+    def force_keyword_search(keywords, limit=30, document_ids=None):
         """
         FORCE la recherche par mots-clés
         """
@@ -83,6 +94,7 @@ class Document:
             return []
         
         where_clause = " OR ".join(conditions)
+        filter_sql, filter_params = Document._document_filter(document_ids)
         sql = f"""
             SELECT 
                 c.id, 
@@ -95,11 +107,12 @@ class Document:
             FROM chunks c
             JOIN documents d ON c.document_id = d.id
             WHERE d.status = 'indexed'
+              {filter_sql}
               AND ({where_clause})
             ORDER BY c.id
             LIMIT %s
         """
-        params.append(limit)
+        params = [*filter_params, *params, limit]
         
         cur.execute(sql, params)
         results = cur.fetchall()
@@ -109,21 +122,25 @@ class Document:
         return results
 
     @staticmethod
-    def get_all_chunks(document_id, limit=100):
+    def get_all_chunks(document_id=None, limit=100, document_ids=None):
         """
         Récupère tous les chunks d'un document
         """
         conn = get_db_connection()
         cur = conn.cursor()
-        cur.execute("""
+        if document_id:
+            document_ids = [document_id]
+        filter_sql, filter_params = Document._document_filter(document_ids)
+        cur.execute(f"""
             SELECT c.id, c.content, c.metadata, c.document_id, d.title, d.description,
                    1.0 AS similarity
             FROM chunks c
             JOIN documents d ON c.document_id = d.id
-            WHERE c.document_id = %s
+            WHERE d.status = 'indexed'
+              {filter_sql}
             ORDER BY c.id
             LIMIT %s
-        """, (document_id, limit))
+        """, [*filter_params, limit])
         results = cur.fetchall()
         cur.close()
         conn.close()

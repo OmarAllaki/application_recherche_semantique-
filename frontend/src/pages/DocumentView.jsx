@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { 
   FileText, 
   ArrowLeft, 
@@ -13,22 +13,61 @@ import {
   Printer,
   Hash,
   Calendar,
-  HardDrive
+  HardDrive,
+  Search
 } from 'lucide-react';
 import api from '../api/axiosConfig';
 import DashboardLayout from '../layouts/DashboardLayout';
 
+const API_ORIGIN = api.defaults.baseURL.replace('/api', '');
+
+const escapeHtml = (value = '') => value
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#039;');
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const highlightText = (text, query) => {
+  const safeText = escapeHtml(text || '');
+  const words = query.split(/\s+/).filter((word) => word.length > 2);
+  if (!words.length) return safeText;
+
+  const pattern = new RegExp(`(${words.map(escapeRegExp).join('|')})`, 'gi');
+  return safeText.replace(pattern, '<mark class="highlight-fluo">$1</mark>');
+};
+
 const DocumentView = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const chunkRefs = useRef({});
   const [document, setDocument] = useState(null);
   const [chunks, setChunks] = useState([]);
+  const [highlightQuery, setHighlightQuery] = useState(searchParams.get('q') || '');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const targetChunkId = searchParams.get('chunk');
 
   useEffect(() => {
     fetchDocument();
   }, [id]);
+
+  useEffect(() => {
+    setHighlightQuery(searchParams.get('q') || '');
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (!chunks.length) return;
+    const target = targetChunkId ? chunkRefs.current[targetChunkId] : null;
+    const firstMatch = !target && highlightQuery
+      ? chunks.find((chunk) => (chunk.content || '').toLowerCase().includes(highlightQuery.toLowerCase().split(/\s+/)[0] || ''))
+      : null;
+    const node = target || (firstMatch ? chunkRefs.current[firstMatch.id] : null);
+    node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [chunks, highlightQuery, targetChunkId]);
 
   const fetchDocument = async () => {
     try {
@@ -65,6 +104,20 @@ const DocumentView = () => {
     if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
     return (bytes / 1048576).toFixed(1) + ' MB';
   };
+
+  const pdfUrl = document?.file_url ? `${API_ORIGIN}${document.file_url}` : null;
+  const pdfViewerUrl = useMemo(() => {
+    if (!pdfUrl) return null;
+    if (!highlightQuery.trim()) return pdfUrl;
+    return `${pdfUrl}#search=${encodeURIComponent(highlightQuery.trim())}`;
+  }, [pdfUrl, highlightQuery]);
+  const highlightedChunks = useMemo(() => {
+    const query = highlightQuery.trim().toLowerCase();
+    if (!query) return chunks;
+    const terms = query.split(/\s+/).filter((word) => word.length > 2);
+    if (!terms.length) return chunks;
+    return chunks.filter((chunk) => terms.some((term) => (chunk.content || '').toLowerCase().includes(term)));
+  }, [chunks, highlightQuery]);
 
   if (loading) {
     return (
@@ -182,7 +235,46 @@ const DocumentView = () => {
         </div>
       </div>
 
+      <div className="document-highlight-panel mb-4">
+        <div className="d-flex flex-wrap justify-content-between align-items-center gap-3">
+          <div>
+            <h6 className="fw-bold mb-1">Surlignage dans le document</h6>
+            <p className="text-muted small mb-0">
+              Les mots recherchés sont affichés en fluo dans le contenu extrait du PDF.
+            </p>
+          </div>
+          <div className="document-highlight-search">
+            <Search size={18} />
+            <input
+              value={highlightQuery}
+              onChange={(event) => setHighlightQuery(event.target.value)}
+              placeholder="Mot ou phrase à surligner"
+            />
+          </div>
+        </div>
+        {highlightQuery.trim() && (
+          <div className="highlight-summary">
+            {highlightedChunks.length} passage{highlightedChunks.length > 1 ? 's' : ''} contenant au moins un mot recherché
+          </div>
+        )}
+      </div>
+
       {/* Contenu du document */}
+      {document.is_pdf && pdfUrl && (
+        <div className="card-modern mb-4">
+          <div className="card-header d-flex justify-content-between align-items-center">
+            <span className="fw-semibold">Aperçu PDF</span>
+            <a className="btn btn-outline-primary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
+              <Download size={16} className="me-1" />
+              Ouvrir le PDF
+            </a>
+          </div>
+          <div className="document-viewer-frame">
+            <iframe src={pdfViewerUrl} title={document.title || document.file_name} />
+          </div>
+        </div>
+      )}
+
       <div className="card-modern">
         <div className="card-header d-flex justify-content-between align-items-center">
           <span className="fw-semibold">📄 Contenu du document</span>
@@ -196,8 +288,14 @@ const DocumentView = () => {
             </div>
           ) : (
             <div className="space-y-3">
-              {chunks.map((chunk, index) => (
-                <div key={chunk.id || index} className="bg-light rounded-3 p-3 border-start" style={{ borderLeft: '3px solid #6366f1' }}>
+              {highlightedChunks.map((chunk, index) => (
+                <div
+                  key={chunk.id || index}
+                  ref={(node) => {
+                    if (chunk.id) chunkRefs.current[chunk.id] = node;
+                  }}
+                  className={`document-chunk ${targetChunkId && String(chunk.id) === String(targetChunkId) ? 'focused' : ''}`}
+                >
                   <div className="d-flex justify-content-between align-items-start mb-1">
                     <span className="badge-modern info">
                       <Hash size={12} className="me-1" />
@@ -211,7 +309,10 @@ const DocumentView = () => {
                       <Copy size={14} />
                     </button>
                   </div>
-                  <p className="mb-0 small lh-base text-dark">{chunk.content}</p>
+                  <p
+                    className="mb-0 small lh-base text-dark"
+                    dangerouslySetInnerHTML={{ __html: highlightText(chunk.content, highlightQuery) }}
+                  />
                   {chunk.metadata && Object.keys(chunk.metadata).length > 0 && (
                     <div className="mt-1">
                       <span className="text-muted small">

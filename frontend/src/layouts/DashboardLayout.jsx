@@ -5,15 +5,13 @@ import {
   Upload, 
   Search, 
   MessageSquare, 
+  History,
   LogOut,
   Menu,
-  X,
   Zap,
   Bell,
   Settings,
-  HelpCircle,
-  FileText,
-  Sparkles
+  HelpCircle
 } from 'lucide-react';
 
 const DashboardLayout = ({ children }) => {
@@ -52,6 +50,7 @@ const DashboardLayout = ({ children }) => {
     { path: '/upload', icon: Upload, label: 'Uploader', badge: null },
     { path: '/search', icon: Search, label: 'Recherche', badge: null },
     { path: '/chatbot', icon: MessageSquare, label: 'Chatbot RAG', badge: 'Nouveau' },
+    { path: '/history', icon: History, label: 'Historique', badge: null },
   ];
 
   const isActive = (path) => location.pathname === path;
@@ -143,7 +142,7 @@ const DashboardLayout = ({ children }) => {
             >
               <Menu size={20} />
             </button>
-            <h5 className="fw-bold mb-0 d-none d-sm-block">Bienvenue, {user.fullName?.split(' ')[0] || 'Utilisateur'} 👋</h5>
+            <h5 className="fw-bold mb-0 d-none d-sm-block">Bienvenue, {user.fullName?.split(' ')[0] || 'Utilisateur'}</h5>
           </div>
           <div className="d-flex align-items-center gap-3">
             <button className="btn btn-light p-2 rounded-3 shadow-sm position-relative">

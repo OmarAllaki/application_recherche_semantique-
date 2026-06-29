@@ -14,6 +14,7 @@ from models import Document
 from document_processor import process_document
 from embedding_engine import get_embedding, test_ollama
 from rag_engine import generate_answer
+from search_engine import SearchEngine
 
 load_dotenv()
 
@@ -50,6 +51,7 @@ class SearchRequest(BaseModel):
 class AskRequest(BaseModel):
     question: str
     limit: Optional[int] = 30
+    document_ids: Optional[list[int]] = None
 
 @app.get("/api/health")
 async def health_check():
@@ -88,8 +90,7 @@ async def process_document_endpoint(request: ProcessRequest):
 async def semantic_search(request: SearchRequest):
     try:
         print(f"\n🔍 [PYTHON] Recherche: '{request.query}'")
-        embedding = get_embedding(request.query)
-        results = Document.semantic_search(embedding, request.limit)
+        results = SearchEngine.hybrid_search(request.query, request.limit)
         print(f"   {len(results)} résultats trouvés")
         
         for i, r in enumerate(results[:3]):
@@ -114,8 +115,8 @@ async def ask_question(request: AskRequest):
         # 🔥 1. RECHERCHE SÉMANTIQUE (vectorielle)
         # ================================================================
         limit = request.limit if request.limit else 30
-        embedding = get_embedding(request.question)
-        results = Document.semantic_search(embedding, limit)
+        allowed_ids = request.document_ids or None
+        results = SearchEngine.hybrid_search(request.question, limit, document_ids=allowed_ids)
         
         print(f"   📊 {len(results)} résultats vectoriels")
         
@@ -124,28 +125,14 @@ async def ask_question(request: AskRequest):
             content_preview = r['content'][:80].replace('\n', ' ')
             print(f"   📊 Chunk {i+1}: sim={r['similarity']:.3f} - {content_preview}...")
         
-        # ================================================================
-        # 🔥 2. SI PAS ASSEZ DE RÉSULTATS → FALLBACK MOTS-CLÉS
-        # ================================================================
-        if len(results) < 5:
-            print("   ⚠️ Pas assez de résultats vectoriels → fallback mots-clés")
-            keywords = request.question.lower().split()
-            important_keywords = [w for w in keywords if len(w) > 3][:5]
-            if important_keywords:
-                results = Document.force_keyword_search(important_keywords, limit)
-                print(f"   📊 {len(results)} résultats mots-clés")
+        # La recherche hybride inclut deja le fallback mots-cles.
         
         # ================================================================
         # 🔥 3. SI ENCORE PAS DE RÉSULTATS → TOUS LES CHUNKS DES DOCUMENTS
         # ================================================================
         if len(results) < 3:
-            print("   ⚠️ Pas assez de résultats → récupération de tous les chunks")
-            # Récupérer tous les documents indexés
-            all_results = []
-            for doc_id in [1, 2, 3, 4, 5]:  # IDs des documents
-                chunks = Document.get_all_chunks(doc_id, limit=50)
-                all_results.extend(chunks)
-            results = all_results
+            print("   ⚠️ Pas assez de résultats → récupération des chunks autorisés")
+            results = Document.get_all_chunks(limit=limit, document_ids=allowed_ids)
             print(f"   📊 {len(results)} chunks récupérés")
         
         # ================================================================

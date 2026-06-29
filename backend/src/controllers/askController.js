@@ -1,4 +1,5 @@
 const { callPythonAPI } = require('../services/pythonBridge');
+const pool = require('../config/db');
 
 /**
  * Controller pour le chatbot RAG
@@ -15,11 +16,26 @@ exports.askQuestion = async (req, res, next) => {
       });
     }
 
+    const userId = req.user.id;
+    const docs = await pool.query(
+      `SELECT id FROM documents WHERE user_id = $1 AND status = 'indexed' ORDER BY created_at DESC`,
+      [userId]
+    );
+    const documentIds = docs.rows.map((doc) => doc.id);
+
+    if (documentIds.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Aucun document indexé trouvé. Veuillez d’abord uploader et indexer des documents.'
+      });
+    }
+
     // Appeler le service Python pour la génération RAG
     const result = await callPythonAPI('/api/ask', {
       question,
       limit: parseInt(limit),
-      temperature: parseFloat(temperature)
+      temperature: parseFloat(temperature),
+      document_ids: documentIds
     });
 
     res.json({
@@ -53,7 +69,6 @@ exports.askQuestion = async (req, res, next) => {
       detail: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
 
-    next(error);
   }
 };
 
@@ -66,7 +81,7 @@ exports.getSuggestions = async (req, res, next) => {
     const { limit = 6 } = req.query;
 
     // Récupérer les documents indexés de l'utilisateur
-    const pool = require('../config/db').pool;
+    const pool = require('../config/db');
     
     const result = await pool.query(
       `SELECT id, title, description, file_name 
@@ -153,7 +168,7 @@ exports.getSuggestions = async (req, res, next) => {
 exports.saveConversation = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const { messages, title } = req.body;
+    const { id, messages, title } = req.body;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return res.status(400).json({
@@ -163,7 +178,7 @@ exports.saveConversation = async (req, res, next) => {
     }
 
     // Sauvegarder dans la base de données (table conversations)
-    const pool = require('../config/db').pool;
+    const pool = require('../config/db');
     
     // Vérifier si la table existe, sinon la créer
     await pool.query(`
@@ -177,12 +192,33 @@ exports.saveConversation = async (req, res, next) => {
       )
     `);
 
-    const result = await pool.query(
-      `INSERT INTO conversations (user_id, title, messages, updated_at)
-       VALUES ($1, $2, $3, NOW())
-       RETURNING id, title, created_at`,
-      [userId, title || 'Nouvelle conversation', JSON.stringify(messages)]
-    );
+    const fallbackTitle = messages.find((message) => message.role === 'user')?.content?.slice(0, 80) || 'Nouvelle conversation';
+    const conversationTitle = title || fallbackTitle;
+
+    let result;
+    if (id) {
+      result = await pool.query(
+        `UPDATE conversations
+         SET title = $1, messages = $2, updated_at = NOW()
+         WHERE id = $3 AND user_id = $4
+         RETURNING id, title, created_at, updated_at`,
+        [conversationTitle, JSON.stringify(messages), id, userId]
+      );
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Conversation non trouvée'
+        });
+      }
+    } else {
+      result = await pool.query(
+        `INSERT INTO conversations (user_id, title, messages, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         RETURNING id, title, created_at, updated_at`,
+        [userId, conversationTitle, JSON.stringify(messages)]
+      );
+    }
 
     res.json({
       success: true,
@@ -207,7 +243,7 @@ exports.getConversations = async (req, res, next) => {
     const userId = req.user.id;
     const { limit = 20, offset = 0 } = req.query;
 
-    const pool = require('../config/db').pool;
+    const pool = require('../config/db');
     
     // Vérifier si la table existe
     await pool.query(`
@@ -261,7 +297,7 @@ exports.deleteConversation = async (req, res, next) => {
     const userId = req.user.id;
     const { id } = req.params;
 
-    const pool = require('../config/db').pool;
+    const pool = require('../config/db');
     
     const result = await pool.query(
       `DELETE FROM conversations 
@@ -307,8 +343,6 @@ exports.updateConversationTitle = async (req, res, next) => {
       });
     }
 
-    const pool = require('../config/db').pool;
-    
     const result = await pool.query(
       `UPDATE conversations 
        SET title = $1, updated_at = NOW()

@@ -4,6 +4,11 @@ const { callPythonAPI } = require('../services/pythonBridge');
 const fs = require('fs');
 const path = require('path');
 
+const toFileUrl = (filePath) => {
+  if (!filePath) return null;
+  return `/uploads/${encodeURIComponent(path.basename(filePath))}`;
+};
+
 exports.uploadDocument = async (req, res, next) => {
   upload.single('file')(req, res, async (err) => {
     if (err) {
@@ -84,7 +89,14 @@ exports.getDocument = async (req, res, next) => {
       return res.status(404).json({ message: 'Document non trouvé' });
     }
     const chunks = await Document.getChunks(id);
-    res.json({ document: doc, chunks });
+    res.json({
+      document: {
+        ...doc,
+        file_url: toFileUrl(doc.file_path),
+        is_pdf: doc.mime_type === 'application/pdf'
+      },
+      chunks
+    });
   } catch (error) {
     next(error);
   }

@@ -9,6 +9,8 @@ import Upload from './pages/Upload';
 import Search from './pages/Search';
 import Chatbot from './pages/Chatbot';
 import DocumentView from './pages/DocumentView';
+import ConversationHistory from './pages/ConversationHistory';
+import ForgotPassword from './pages/ForgotPassword';
 
 const PrivateRoute = ({ children }) => {
   const token = localStorage.getItem('token');
@@ -21,10 +23,12 @@ function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/" element={<PrivateRoute><Dashboard /></PrivateRoute>} />
         <Route path="/upload" element={<PrivateRoute><Upload /></PrivateRoute>} />
         <Route path="/search" element={<PrivateRoute><Search /></PrivateRoute>} />
         <Route path="/chatbot" element={<PrivateRoute><Chatbot /></PrivateRoute>} />
+        <Route path="/history" element={<PrivateRoute><ConversationHistory /></PrivateRoute>} />
         <Route path="/documents/:id" element={<PrivateRoute><DocumentView /></PrivateRoute>} />
       </Routes>
     </BrowserRouter>

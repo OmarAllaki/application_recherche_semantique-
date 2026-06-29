@@ -72,3 +72,26 @@ exports.login = async (req, res, next) => {
 exports.me = async (req, res) => {
   res.json({ user: req.user });
 };
+
+exports.forgotPassword = async (req, res, next) => {
+  try {
+    const { email } = req.body;
+
+    if (!email) {
+      return res.status(400).json({ message: 'Email requis' });
+    }
+
+    const user = await User.findByEmail(email);
+
+    if (user) {
+      console.log(`Demande de réinitialisation reçue pour ${email}`);
+    }
+
+    res.json({
+      success: true,
+      message: 'Si cet email existe, vous recevrez les instructions de réinitialisation.'
+    });
+  } catch (error) {
+    next(error);
+  }
+};
