@@ -1,61 +1,76 @@
-import re
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+import hashlib
 
-def chunk_document(text, max_chunk_size=2000, overlap=200):
-    """
-    Divise un texte en chunks avec chevauchement.
-    """
-    if not text:
-        print("   ⚠️ Texte vide, aucun chunk généré")
-        return []
-    
-    # Nettoyer le texte
-    text = re.sub(r'\s+', ' ', text).strip()
-    
-    if len(text) < 50:
-        print(f"   ⚠️ Texte trop court: {len(text)} caractères")
-        return [text] if text else []
-    
-    chunks = []
-    start = 0
-    text_len = len(text)
-    
-    print(f"   📏 Texte: {text_len} caractères, chunk_size: {max_chunk_size}")
-    
-    while start < text_len:
-        end = min(start + max_chunk_size, text_len)
-        
-        # Couper à la fin d'une phrase si possible
-        if end < text_len:
-            # Chercher la fin d'une phrase (. ! ?)
-            search_positions = [
-                text.rfind('. ', start, end),
-                text.rfind('! ', start, end),
-                text.rfind('? ', start, end),
-                text.rfind('\n', start, end)
+# ✅ Configuration ultra-rapide pour les gros documents
+CHUNK_SIZE = 4000          # Chunks plus grands = beaucoup moins d'appels à Ollama
+CHUNK_OVERLAP = 400        # Chevauchement pour la cohérence
+
+
+class ChunkingEngine:
+
+    def __init__(self):
+        self.splitter = RecursiveCharacterTextSplitter(
+            chunk_size=CHUNK_SIZE,
+            chunk_overlap=CHUNK_OVERLAP,
+            separators=[
+                "\n\n",
+                "\n",
+                ". ",
+                " ",
+                ""
             ]
-            best_pos = max(search_positions)
-            if best_pos != -1 and best_pos > start + 50:
-                end = best_pos + 1
-        
-        chunk = text[start:end].strip()
-        
-        if chunk and len(chunk) > 20:
-            chunks.append(chunk)
-            print(f"   ✅ Chunk {len(chunks)}: {len(chunk)} caractères")
-        
-        # Avancer avec chevauchement
-        if end >= text_len:
-            break
-        start = end - overlap if end - overlap > start else end
-        
-        # Sécurité anti-boucle infinie
-        if start <= 0:
-            break
-    
-    # Si aucun chunk n'a été créé, prendre le texte entier
-    if not chunks and text:
-        print("   ⚠️ Aucun chunk valide, prise du texte entier")
-        chunks = [text[:2000]]
-    
-    print(f"   📊 {len(chunks)} chunks générés")
-    return chunks
+        )
+
+    def hash_chunk(self, text: str):
+        return hashlib.sha256(
+            text.strip().encode("utf-8")
+        ).hexdigest()
+
+    def split_text(self, text, page=None, section=None):
+        documents = self.splitter.create_documents([text])
+        chunks = []
+        for index, doc in enumerate(documents):
+            content = doc.page_content.strip()
+            chunks.append({
+                "chunk_index": index,
+                "content": content,
+                "content_hash": self.hash_chunk(content),
+                "page_number": page,
+                "section": section,
+                "token_count": len(content.split())
+            })
+        return chunks
+
+    def split_pdf(self, pages):
+        output = []
+        global_index = 0
+        for page in pages:
+            chunks = self.split_text(
+                page["text"],
+                page=page["page"]
+            )
+            for c in chunks:
+                c["chunk_index"] = global_index
+                global_index += 1
+                output.append(c)
+        return output
+
+    def split_docx(self, sections):
+        output = []
+        global_index = 0
+        for sec in sections:
+            chunks = self.split_text(
+                sec["text"],
+                section=sec["title"]
+            )
+            for c in chunks:
+                c["chunk_index"] = global_index
+                global_index += 1
+                output.append(c)
+        return output
+
+    def split_txt(self, text):
+        return self.split_text(text)
+
+
+chunker = ChunkingEngine()

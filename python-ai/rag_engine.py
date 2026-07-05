@@ -1,108 +1,156 @@
 import os
-import ollama
-import re
+from typing import List
+
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
 
-LLM_MODEL = os.getenv("LLM_MODEL", "llama3")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+CHAT_MODEL = os.getenv("OLLAMA_CHAT_MODEL", os.getenv("LLM_MODEL", "llama3.2"))
 
-ollama_client = ollama.Client(host=OLLAMA_HOST)
 
-def _keywords(text):
-    return set(re.findall(r"\b\w{4,}\b", text.lower()))
+def _extractive_fallback(question: str, context: str) -> str:
+    if not context.strip():
+        return "Je n'ai trouvé aucun passage exploitable dans les documents indexés."
 
-def extractive_answer(question, context, max_sentences=4):
-    """
-    Construit une réponse courte depuis les phrases les plus proches de la question.
-    Utile quand le LLM local est indisponible ou trop peu fiable.
-    """
-    sentences = re.split(r"(?<=[.!?])\s+", context.strip())
-    query_terms = _keywords(question)
-    scored = []
+    segments = [segment.strip() for segment in context.split("\n") if segment.strip()]
+    question_terms = {term.lower() for term in question.split() if len(term) > 2}
 
-    for sentence in sentences:
-        clean = sentence.strip()
-        if len(clean) < 30:
-            continue
-        terms = _keywords(clean)
-        score = len(query_terms & terms)
-        if score:
-            scored.append((score, clean))
+    if question_terms:
+        ranked = sorted(
+            segments,
+            key=lambda segment: sum(
+                1 for term in question_terms if term in segment.lower()
+            ),
+            reverse=True,
+        )
+        best = ranked[0]
+    else:
+        best = segments[0]
 
-    if not scored:
-        scored = [(0, sentence.strip()) for sentence in sentences if len(sentence.strip()) >= 30]
+    return (
+        "Le modèle de génération n'est pas disponible pour le moment. "
+        f"Voici le passage le plus pertinent trouvé dans vos documents : {best[:500]}"
+    )
 
-    if not scored:
-        return "Je n'ai pas trouvé de contenu pertinent pour répondre à cette question."
 
-    selected = [sentence for _, sentence in sorted(scored, key=lambda item: item[0], reverse=True)[:max_sentences]]
-    return "D'après les passages trouvés dans vos documents :\n\n" + "\n".join(f"- {sentence}" for sentence in selected)
+class RAGEngine:
 
-def generate_answer(question, context):
-    """
-    Génère une réponse à partir du contexte.
-    """
-    if not context or context.strip() == "":
-        return "Je n'ai pas trouvé de contenu pertinent pour répondre à cette question."
-    
-    # ================================================================
-    # 🔥 PROMPT AMÉLIORÉ - FORCE LE LLM À UTILISER LE CONTEXTE
-    # ================================================================
-    prompt = f"""Tu es un assistant expert. Réponds à la question en te basant UNIQUEMENT sur le texte fourni.
+    def __init__(self, embedder, vector_store, llm):
 
-TEXTE DU DOCUMENT:
+        """
+        embedder: module qui transforme texte → vecteur
+        vector_store: pgvector / FAISS / autre
+        llm: modèle de génération (OpenAI, Ollama, etc.)
+        """
+
+        self.embedder = embedder
+        self.vector_store = vector_store
+        self.llm = llm
+
+    # -----------------------
+    # INDEXATION
+    # -----------------------
+    def index_chunks(self, chunks: List[dict]):
+
+        vectors = []
+
+        for chunk in chunks:
+
+            embedding = self.embedder.embed(chunk["content"])
+
+            vectors.append({
+                "embedding": embedding,
+                "metadata": chunk
+            })
+
+        self.vector_store.upsert(vectors)
+
+        return len(vectors)
+
+    # -----------------------
+    # RETRIEVAL
+    # -----------------------
+    def retrieve(self, query: str, top_k: int = 5):
+
+        query_vector = self.embedder.embed(query)
+
+        results = self.vector_store.search(
+            query_vector,
+            top_k=top_k
+        )
+
+        return results
+
+    # -----------------------
+    # GENERATION (RAG)
+    # -----------------------
+    def generate_answer(self, query: str, top_k: int = 5):
+
+        docs = self.retrieve(query, top_k=top_k)
+
+        context = "\n\n".join(
+            [d["metadata"]["content"] for d in docs]
+        )
+
+        prompt = f"""
+Tu es un assistant IA. Répond uniquement avec le contexte.
+
+CONTEXTE:
 {context}
 
-QUESTION: {question}
+QUESTION:
+{query}
 
-RÈGLES IMPORTANTES:
-1. Cherche la réponse dans le texte ci-dessus.
-2. Si tu trouves la réponse, donne-la de manière précise et complète.
-3. Si tu ne trouves pas la réponse, dis "Je n'ai pas trouvé cette information dans les documents."
-4. Ne PAS inventer d'informations qui ne sont pas dans le texte.
-5. Si plusieurs informations sont pertinentes, fais une synthèse.
+Réponse:
+"""
 
-RÉPONSE:"""
+        response = self.llm.generate(prompt)
+
+        return {
+            "answer": response,
+            "sources": [
+                d["metadata"] for d in docs
+            ]
+        }
+
+
+def generate_answer(question: str, context: str) -> str:
+    if not context.strip():
+        return "Je n'ai trouvé aucun contexte pertinent dans vos documents."
+
+    prompt = f"""Tu es un assistant IA spécialisé dans la recherche documentaire.
+Réponds uniquement en te basant sur le contexte fourni.
+Si la réponse n'est pas dans le contexte, dis-le clairement en français.
+Réponds de façon concise, structurée et utile.
+
+CONTEXTE:
+{context}
+
+QUESTION:
+{question}
+
+Réponse:"""
 
     try:
-        print(f"   🤖 Génération avec {LLM_MODEL}...")
-        
-        response = ollama_client.chat(
-            model=LLM_MODEL,
-            messages=[
-                {"role": "system", "content": "Tu es un assistant précis qui répond UNIQUEMENT à partir des documents fournis."},
-                {"role": "user", "content": prompt}
-            ],
-            stream=False,
-            options={
-                "temperature": 0.1,
-                "num_predict": 800,
-                "top_p": 0.9
-            }
+        response = requests.post(
+            f"{OLLAMA_HOST}/api/generate",
+            json={
+                "model": CHAT_MODEL,
+                "prompt": prompt,
+                "stream": False,
+                "options": {
+                    "temperature": 0.3,
+                    "top_p": 0.9,
+                    "num_predict": 500
+                }
+            },
+            timeout=120,
         )
-        
-        answer = response['message']['content'].strip()
-        
-        # Vérifier si la réponse est pertinente
-        if "pas trouvé" in answer.lower() or "ne contient pas" in answer.lower():
-            print("   ⚠️ Réponse négative détectée")
-            # Vérifier si le contexte contient vraiment des infos pertinentes
-            # Si oui, forcer une réponse
-            if len(context) > 200:
-                print("   🔄 Forçage d'une réponse à partir du contexte")
-                # Extraire les premières phrases pertinentes
-                sentences = context.split('. ')
-                relevant = []
-                for s in sentences[:10]:
-                    if len(s) > 30:
-                        relevant.append(s)
-                if relevant:
-                    return ". ".join(relevant[:3]) + "."
-        
-        return answer
-        
+        response.raise_for_status()
+        answer = response.json().get("response", "").strip()
+        return answer or _extractive_fallback(question, context)
     except Exception as e:
-        print(f"❌ Erreur generation: {e}")
-        return extractive_answer(question, context)
+        print(f"⚠️ Erreur LLM: {e}")
+        return _extractive_fallback(question, context)

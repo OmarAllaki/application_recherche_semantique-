@@ -1,43 +1,52 @@
-const express = require('express');
-const authMiddleware = require('../middleware/auth');
-const {
-  uploadDocument,
-  getDocuments,
-  getDocument,
-  updateDocument,
-  deleteDocument,
-  reindexDocument
-} = require('../controllers/documentController');
-const { documentSearch, semanticSearch, exactSearch } = require('../controllers/searchController');
-const {
-  askQuestion,
-  getSuggestions,
-  saveConversation,
-  getConversations,
-  deleteConversation,
-  updateConversationTitle
-} = require('../controllers/askController');
+const router = require("express").Router();
 
-const router = express.Router();
+const upload = require("../middleware/upload");
 
-router.use(authMiddleware);
+const auth = require("../middleware/auth");
 
-router.post('/upload', uploadDocument);
-router.get('/', getDocuments);
+const controller = require("../controllers/documentController");
 
-router.post('/search', semanticSearch);
-router.post('/search/documents', documentSearch);
-router.post('/search/exact', exactSearch);
-router.post('/ask', askQuestion);
-router.get('/suggestions', getSuggestions);
-router.get('/conversations', getConversations);
-router.post('/conversations', saveConversation);
-router.delete('/conversations/:id', deleteConversation);
-router.put('/conversations/:id/title', updateConversationTitle);
+router.post(
+    "/upload",
+    auth,
+    upload.single("document"),
+    controller.upload
+);
 
-router.get('/:id', getDocument);
-router.put('/:id', updateDocument);
-router.delete('/:id', deleteDocument);
-router.post('/:id/reindex', reindexDocument);
+router.get(
+    "/stats",
+    auth,
+    controller.getDashboardStats
+);
+
+router.get(
+    "/",
+    auth,
+    controller.getDocuments
+);
+
+router.patch(
+    "/:id",
+    auth,
+    controller.updateDocument
+);
+
+router.post(
+    "/:id/reindex",
+    auth,
+    controller.reindexDocument
+);
+
+router.delete(
+    "/:id",
+    auth,
+    controller.deleteDocument
+);
+
+router.get(
+    "/:id/content",
+    auth,
+    controller.getDocumentContent
+);
 
 module.exports = router;

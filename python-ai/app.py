@@ -1,6 +1,4 @@
 import os
-import json
-import time
 import re
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,14 +8,23 @@ from typing import Optional
 from dotenv import load_dotenv
 
 from database import init_db
-from models import Document
 from document_processor import process_document
-from embedding_engine import get_embedding, test_ollama
+from embedding_engine import embedding_engine, test_ollama
 from rag_engine import generate_answer
 from search_engine import SearchEngine
+from vector_store import vector_store
 
 load_dotenv()
 
+# =========================================================
+# 🔥 INIT SEARCH ENGINE (IMPORTANT)
+# =========================================================
+search_engine = SearchEngine(vector_store, embedding_engine)
+
+
+# =========================================================
+# 🚀 LIFESPAN (START/STOP SERVER)
+# =========================================================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("🚀 Démarrage du service Python AI...")
@@ -26,8 +33,17 @@ async def lifespan(app: FastAPI):
     yield
     print("👋 Arrêt du service Python AI...")
 
-app = FastAPI(title="Semantic Search AI", version="1.0.0", lifespan=lifespan)
 
+app = FastAPI(
+    title="Semantic Search AI",
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+
+# =========================================================
+# 🌍 CORS
+# =========================================================
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -36,206 +52,291 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'uploads')
+
+# =========================================================
+# 📦 UPLOAD DIR
+# =========================================================
+UPLOAD_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(__file__)),
+    "uploads"
+)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+
+# =========================================================
+# 📌 MODELS
+# =========================================================
 class ProcessRequest(BaseModel):
     document_id: int
     file_path: str
     mime_type: str
 
+
 class SearchRequest(BaseModel):
     query: str
-    limit: Optional[int] = 30
+    limit: Optional[int] = 20
+    mode: Optional[str] = "normal"
+    document_ids: Optional[list[int]] = None
+
 
 class AskRequest(BaseModel):
     question: str
-    limit: Optional[int] = 30
+    limit: Optional[int] = 20
     document_ids: Optional[list[int]] = None
 
+
+# =========================================================
+# ❤️ HEALTH CHECK
+# =========================================================
 @app.get("/api/health")
-async def health_check():
+async def health():
     return {"status": "OK", "service": "python-ai"}
 
+
+# =========================================================
+# 📄 PROCESS DOCUMENT
+# =========================================================
 @app.post("/api/documents/process")
 async def process_document_endpoint(request: ProcessRequest):
+
     try:
-        print(f"\n📄 [PYTHON] Traitement du document {request.document_id}")
-        print(f"   Fichier: {request.file_path}")
-        
-        doc = Document.get_by_id(request.document_id)
-        if not doc:
-            raise HTTPException(status_code=404, detail="Document non trouvé")
-        
+        print(f"\n📄 Processing document {request.document_id}")
+
         if not os.path.exists(request.file_path):
-            filename = os.path.basename(request.file_path)
-            alt_path = os.path.join(UPLOAD_DIR, filename)
-            if os.path.exists(alt_path):
-                request.file_path = alt_path
-                print(f"   ✅ Fichier trouvé dans: {alt_path}")
-            else:
-                raise HTTPException(status_code=404, detail=f"Fichier non trouvé: {request.file_path}")
-        
-        result = process_document(request.document_id, request.file_path, request.mime_type)
-        
-        return {"message": "Traitement terminé", "document_id": request.document_id, "chunks": result}
-        
+            raise HTTPException(status_code=404, detail="Fichier introuvable")
+
+        result = process_document(
+            request.document_id,
+            request.file_path,
+            request.mime_type
+        )
+
+        return {
+            "message": "Document traité",
+            "chunks_created": result
+        }
+
     except Exception as e:
-        print(f"❌ [PYTHON] Erreur: {e}")
-        import traceback
-        traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@app.post("/api/documents/reindex")
+async def reindex_document_endpoint(request: ProcessRequest):
+    try:
+        print(f"\n🔁 Reindex document {request.document_id}")
+
+        if not os.path.exists(request.file_path):
+            raise HTTPException(status_code=404, detail="Fichier introuvable")
+
+        result = process_document(
+            request.document_id,
+            request.file_path,
+            request.mime_type
+        )
+
+        return {
+            "message": "Document réindexé",
+            "chunks_created": result
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/documents/{document_id}")
+async def delete_document_chunks(document_id: int):
+    try:
+        import psycopg2
+        from dotenv import load_dotenv
+        from pgvector.psycopg2 import register_vector
+
+        load_dotenv()
+        DATABASE_URL = os.getenv("DATABASE_URL")
+
+        conn = psycopg2.connect(DATABASE_URL)
+        register_vector(conn)
+        cur = conn.cursor()
+        cur.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        return {"message": "Chunks supprimés"}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/documents/{document_id}/chunks")
+async def get_document_chunks(document_id: int):
+    try:
+        import psycopg2
+        from dotenv import load_dotenv
+        from pgvector.psycopg2 import register_vector
+
+        load_dotenv()
+        DATABASE_URL = os.getenv("DATABASE_URL")
+
+        conn = psycopg2.connect(DATABASE_URL)
+        register_vector(conn)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT content, page_number, section, chunk_index FROM chunks WHERE document_id = %s ORDER BY chunk_index ASC",
+            (document_id,)
+        )
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        chunks = [
+            {
+                "content": row[0],
+                "page_number": row[1],
+                "section": row[2],
+                "chunk_index": row[3]
+            }
+            for row in rows
+        ]
+
+        return {"chunks": chunks}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# =========================================================
+# 🔍 SEARCH (GOOGLE LIKE)
+# =========================================================
 @app.post("/api/search")
-async def semantic_search(request: SearchRequest):
+async def search(request: SearchRequest):
+
     try:
-        print(f"\n🔍 [PYTHON] Recherche: '{request.query}'")
-        results = SearchEngine.hybrid_search(request.query, request.limit)
-        print(f"   {len(results)} résultats trouvés")
-        
-        for i, r in enumerate(results[:3]):
-            content_preview = r['content'][:80].replace('\n', ' ')
-            print(f"   📊 Résultat {i+1}: sim={r['similarity']:.3f} - {content_preview}...")
-        
-        return {"results": results, "query": request.query}
+        print(f"\n🔍 Search: {request.query}")
+
+        mode = request.mode if request.mode in ("normal", "semantic") else "normal"
+
+        return search_engine.search(
+            request.query,
+            request.limit or 20,
+            mode=mode,
+            document_ids=request.document_ids,
+        )
+
     except Exception as e:
-        print(f"❌ [PYTHON] Erreur: {e}")
-        import traceback
-        traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
+
+# =========================================================
+# 🤖 RAG CHAT (CORE IA)
+# =========================================================
 @app.post("/api/ask")
-async def ask_question(request: AskRequest):
+async def ask(request: AskRequest):
+
     try:
-        print(f"\n🤖 [PYTHON] Question: '{request.question}'")
-        
-        question_lower = request.question.lower()
-        
-        # ================================================================
-        # 🔥 1. RECHERCHE SÉMANTIQUE (vectorielle)
-        # ================================================================
-        limit = request.limit if request.limit else 30
-        allowed_ids = request.document_ids or None
-        results = SearchEngine.hybrid_search(request.question, limit, document_ids=allowed_ids)
-        
-        print(f"   📊 {len(results)} résultats vectoriels")
-        
-        # Afficher les 5 premiers pour debug
-        for i, r in enumerate(results[:5]):
-            content_preview = r['content'][:80].replace('\n', ' ')
-            print(f"   📊 Chunk {i+1}: sim={r['similarity']:.3f} - {content_preview}...")
-        
-        # La recherche hybride inclut deja le fallback mots-cles.
-        
-        # ================================================================
-        # 🔥 3. SI ENCORE PAS DE RÉSULTATS → TOUS LES CHUNKS DES DOCUMENTS
-        # ================================================================
-        if len(results) < 3:
-            print("   ⚠️ Pas assez de résultats → récupération des chunks autorisés")
-            results = Document.get_all_chunks(limit=limit, document_ids=allowed_ids)
-            print(f"   📊 {len(results)} chunks récupérés")
-        
-        # ================================================================
-        # 🔥 4. SI TOUJOURS PAS DE RÉSULTATS → RÉPONSE D'ATTENTE
-        # ================================================================
+        print(f"\n🤖 Question: {request.question}")
+
+        limit = request.limit or 20
+
+        # ==========================================
+        # 1. RETRIEVAL (vector search)
+        # ==========================================
+        results = search_engine.hybrid_search(
+            request.question,
+            limit,
+            document_ids=request.document_ids
+        )
+
         if not results:
             return {
-                "answer": "Je n'ai pas trouvé de contenu pertinent dans vos documents pour répondre à cette question.",
+                "answer": "Je n'ai trouvé aucun contenu dans vos documents.",
                 "sources": []
             }
-        
-        # ================================================================
-        # 🔥 5. CONSTRUIRE LE CONTEXTE
-        # ================================================================
-        context = "\n\n---\n\n".join([r['content'] for r in results[:50]])
-        
-        # ================================================================
-        # 🔥 6. DÉTECTION SPÉCIALE POUR LES QUESTIONS SUR PYTHON
-        # ================================================================
-        is_python_question = any(kw in question_lower for kw in [
-            'python', 'guido', 'van rossum', 'monty', '1989', '1991'
-        ])
-        
-        is_date_question = any(kw in question_lower for kw in [
-            'année', 'date', 'quand', 'créé', 'publié'
-        ])
-        
-        is_poo_question = any(kw in question_lower for kw in [
-            'orientée objet', 'poo', 'classe', 'objet'
-        ])
-        
-        # ================================================================
-        # 🔥 7. RÉPONSES SPÉCIFIQUES SI DÉTECTÉES
-        # ================================================================
-        if is_python_question and is_date_question:
-            print("   📅 QUESTION SUR LA DATE PYTHON DÉTECTÉE")
-            if "1989" in context and ("Guido" in context or "van Rossum" in context):
-                lines = context.split('\n')
-                for line in lines:
-                    if "1989" in line and ("Guido" in line or "van Rossum" in line):
-                        return {
-                            "answer": f"📅 **D'après le document :**\n\n{line.strip()}",
-                            "sources": [{"title": r.get('title', 'Document'), "similarity": 1.0} for r in results[:5]]
-                        }
-        
-        if is_poo_question:
-            print("   🎯 QUESTION SUR LA POO DÉTECTÉE")
-            poo_patterns = [
-                r'orienté objet[^.!]*[.!]',
-                r'POO[^.!]*[.!]',
-                r'classe[^.!]*[.!]',
-                r'objet[^.!]*[.!]'
-            ]
-            for pattern in poo_patterns:
-                match = re.search(pattern, context, re.IGNORECASE)
-                if match:
-                    return {
-                        "answer": f"📚 **D'après le document :**\n\n{match.group(0)}",
-                        "sources": [{"title": r.get('title', 'Document'), "similarity": 1.0} for r in results[:5]]
-                    }
-        
-        # ================================================================
-        # 🔥 8. GÉNÉRER LA RÉPONSE AVEC LE LLM
-        # ================================================================
-        answer = generate_answer(request.question, context)
-        
-        # ================================================================
-        # 🔥 9. VÉRIFIER ET CORRIGER LES MAUVAISES RÉPONSES
-        # ================================================================
-        # Si la réponse parle d'Airflow mais la question est sur Python
-        if "airflow" in answer.lower() and "python" in question_lower:
-            print("   ⚠️ Mauvaise réponse (Airflow) → correction")
-            # Chercher la vraie réponse dans le contexte
-            if "1989" in context:
-                lines = context.split('\n')
-                for line in lines:
-                    if "1989" in line and ("créé" in line.lower() or "python" in line.lower()):
-                        return {
-                            "answer": f"📅 **D'après le document :**\n\n{line.strip()}",
-                            "sources": [{"title": r.get('title', 'Document'), "similarity": 1.0} for r in results[:5]]
-                        }
-        
-        # ================================================================
-        # 🔥 10. RETOURNER LA RÉPONSE
-        # ================================================================
-        sources = [{
-            "document_id": r['document_id'],
-            "title": r.get('title', f"Document #{r['document_id']}"),
-            "similarity": r.get('similarity', 1.0)
-        } for r in results[:15]]
-        
+
+        # ==========================================
+        # 2. BUILD CONTEXT
+        # ==========================================
+        context = "\n\n---\n\n".join(
+            r["content"] for r in results[:10]
+        )
+
+        # ==========================================
+        # 3. SIMPLE RULES (optional boost)
+        # ==========================================
+        q = request.question.lower()
+
+        if "python" in q and "année" in q:
+            match = re.search(r"1989|1991", context)
+            if match:
+                return {
+                    "answer": f"📅 Python date trouvée : {match.group()}",
+                    "sources": results[:5]
+                }
+
+        # ==========================================
+        # 4. LLM GENERATION
+        # ==========================================
+        answer = generate_answer(
+            request.question,
+            context
+        )
+
+        # ==========================================
+        # 5. SOURCES
+        # ==========================================
+        from highlighter import highlight_html, extract_terms
+
+        terms = extract_terms(request.question)
+
+        sources = [
+            {
+                "document_id": r.get("document_id"),
+                "similarity": r.get("similarity", 0),
+                "content": r["content"][:200],
+                "content_html": highlight_html(r["content"][:200], terms),
+            }
+            for r in results[:10]
+        ]
+
+        grouped = {}
+        for r in results:
+            doc_id = r.get("document_id")
+            if doc_id is None:
+                continue
+            grouped.setdefault(doc_id, []).append(r)
+
+        document_answers = []
+        for doc_id, chunks in list(grouped.items())[:5]:
+            ctx = "\n\n".join(c["content"] for c in chunks[:3])
+            try:
+                doc_answer = generate_answer(request.question, ctx)
+            except Exception:
+                doc_answer = chunks[0]["content"][:300]
+
+            document_answers.append({
+                "document_id": doc_id,
+                "passage_count": len(chunks),
+                "answer": doc_answer,
+                "answer_html": highlight_html(doc_answer, terms),
+            })
+
         return {
             "answer": answer,
-            "sources": sources
+            "answer_html": highlight_html(answer, terms),
+            "sources": sources,
+            "document_answers": document_answers,
         }
-        
+
     except Exception as e:
-        print(f"❌ [PYTHON] Erreur: {e}")
-        import traceback
-        traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# =========================================================
+# 🚀 RUN SERVER
+# =========================================================
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", 8000)))
+    uvicorn.run(
+        "app:app",
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 8000)),
+        reload=True
+    )

@@ -1,133 +1,75 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Search, X, FileText, Loader2 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useState } from "react";
+import { Loader2, Search, Brain } from "lucide-react";
 
-const SearchBar = ({ onClose, isOpen }) => {
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [recentSearches, setRecentSearches] = useState([]);
-  const inputRef = useRef(null);
-  const navigate = useNavigate();
+export default function SearchBar({ onSearch, loading = false, mode, onModeChange }) {
+  const [query, setQuery] = useState("");
 
-  useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 100);
-      loadRecentSearches();
-    }
-  }, [isOpen]);
-
-  const loadRecentSearches = () => {
-    try {
-      const saved = localStorage.getItem('recent_searches');
-      if (saved) setRecentSearches(JSON.parse(saved));
-    } catch { /* ignore */ }
-  };
-
-  const saveRecentSearch = (q) => {
-    if (!q.trim()) return;
-    const updated = [q, ...recentSearches.filter(s => s !== q)].slice(0, 10);
-    setRecentSearches(updated);
-    localStorage.setItem('recent_searches', JSON.stringify(updated));
-  };
-
-  const handleSearch = async (e) => {
+  const handleSubmit = (e) => {
     e.preventDefault();
-    if (!query.trim()) return;
-
-    saveRecentSearch(query);
-    navigate(`/search?q=${encodeURIComponent(query)}`);
-    onClose();
-  };
-
-  const handleInputChange = async (e) => {
-    const value = e.target.value;
-    setQuery(value);
-    if (value.length > 2) {
-      setLoading(true);
-      try {
-        const response = await api.post('/documents/search', { query: value, limit: 5 });
-        setResults(response.data.results || []);
-      } catch { setResults([]); }
-      setLoading(false);
-    } else {
-      setResults([]);
-    }
+    if (!query.trim() || loading) return;
+    onSearch(query.trim(), mode);
   };
 
   return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[200] flex items-start justify-center pt-20 animate-fade-in">
-      <div className="w-full max-w-2xl mx-4">
-        <div className="bg-white/5 rounded-2xl border border-white/10 p-2">
-          <form onSubmit={handleSearch} className="flex items-center gap-2">
-            <Search size={20} className="text-white/30 ml-2" />
-            <input
-              ref={inputRef}
-              type="text"
-              value={query}
-              onChange={handleInputChange}
-              placeholder="Rechercher dans vos documents..."
-              className="flex-1 bg-transparent border-0 text-white placeholder-white/30 outline-none text-lg py-3"
-            />
-            <button type="submit" className="btn-gradient text-sm py-2 px-4">
-              Rechercher
-            </button>
-            <button onClick={onClose} className="p-2 text-white/30 hover:text-white/60">
-              <X size={20} />
-            </button>
-          </form>
-        </div>
-
-        {/* Résultats rapides */}
-        {query.length > 2 && (
-          <div className="mt-2 bg-white/5 rounded-xl border border-white/10 p-2 max-h-60 overflow-y-auto">
-            {loading ? (
-              <div className="flex items-center justify-center py-4">
-                <Loader2 size={24} className="animate-spin text-indigo-400" />
-              </div>
-            ) : results.length > 0 ? (
-              results.map((r, i) => (
-                <div
-                  key={i}
-                  className="flex items-center gap-3 p-2 hover:bg-white/5 rounded-lg cursor-pointer"
-                  onClick={() => {
-                    navigate(`/documents/${r.document_id}`);
-                    onClose();
-                  }}
-                >
-                  <FileText size={16} className="text-indigo-400" />
-                  <div>
-                    <div className="text-white text-sm">{r.title || 'Document'}</div>
-                    <div className="text-white/30 text-xs truncate max-w-md">{r.content?.slice(0, 100)}</div>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <div className="text-white/30 text-center py-4 text-sm">Aucun résultat</div>
-            )}
-          </div>
-        )}
-
-        {/* Recherches récentes */}
-        {query.length === 0 && recentSearches.length > 0 && (
-          <div className="mt-2 bg-white/5 rounded-xl border border-white/10 p-3">
-            <p className="text-white/30 text-xs uppercase font-semibold mb-2">Récentes</p>
-            <div className="flex flex-wrap gap-2">
-              {recentSearches.map((s, i) => (
-                <button
-                  key={i}
-                  className="px-3 py-1 bg-white/5 rounded-full text-white/50 text-sm hover:bg-white/10"
-                  onClick={() => setQuery(s)}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+    <div className="space-y-4">
+      <div className="flex gap-2 rounded-xl bg-slate-100 p-1">
+        <button
+          type="button"
+          onClick={() => onModeChange("normal")}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition ${
+            mode === "normal"
+              ? "bg-white text-slate-900 shadow-sm"
+              : "text-slate-500 hover:text-slate-700"
+          }`}
+        >
+          <Search className="h-4 w-4" />
+          Recherche normale
+        </button>
+        <button
+          type="button"
+          onClick={() => onModeChange("semantic")}
+          className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition ${
+            mode === "semantic"
+              ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-md"
+              : "text-slate-500 hover:text-slate-700"
+          }`}
+        >
+          <Brain className="h-4 w-4" />
+          Recherche sémantique
+        </button>
       </div>
+
+      <p className="text-sm text-slate-500">
+        {mode === "normal"
+          ? "Comme Google : recherche par mots-clés exacts dans vos documents."
+          : "IA vectorielle : comprend le sens de votre question et génère des réponses par document."}
+      </p>
+
+      <form
+        onSubmit={handleSubmit}
+        className="glass-card flex flex-col gap-3 p-2 sm:flex-row"
+      >
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={
+            mode === "normal"
+              ? "Ex : Python 1991 création"
+              : "Ex : Quand Python a-t-il été créé ?"
+          }
+          className="input-field flex-1 border-0 bg-transparent shadow-none focus:shadow-none"
+        />
+        <button type="submit" disabled={loading} className="btn-primary shrink-0 px-6">
+          {loading ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Recherche...
+            </>
+          ) : (
+            "Rechercher"
+          )}
+        </button>
+      </form>
     </div>
   );
-};
-
-export default SearchBar;
+}

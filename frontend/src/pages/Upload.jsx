@@ -1,318 +1,218 @@
-import React, { useState, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { 
-  Upload as UploadIcon, 
-  File, 
-  X, 
-  CheckCircle, 
-  AlertCircle, 
-  Loader2,
-  FileText,
-  FileCheck,
-  Zap,
-  Clock,
-  BarChart3
-} from 'lucide-react';
-import api from '../api/axiosConfig';
-import DashboardLayout from '../layouts/DashboardLayout';
+import { useState } from "react";
+import { CloudUpload, FileText, Loader2, CheckCircle2, File, X, Info } from "lucide-react";
+import api from "../api/axiosConfig";
+import Toast from "../components/Toast";
 
-const Upload = () => {
+const ACCEPTED = ".pdf,.docx,.txt";
+
+export default function Upload() {
   const [file, setFile] = useState(null);
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
+  const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-  const [progress, setProgress] = useState(0);
-  const [uploadStatus, setUploadStatus] = useState('idle'); // idle, uploading, processing, done
-  const fileInputRef = useRef(null);
-  const navigate = useNavigate();
+  const [toast, setToast] = useState(null);
 
-  const handleFileChange = (e) => {
-    const selected = e.target.files[0];
-    if (selected) {
-      const allowedTypes = ['application/pdf', 'text/plain', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
-      if (!allowedTypes.includes(selected.type)) {
-        setError('Type de fichier non supporté. Utilisez PDF, TXT ou DOCX.');
-        setFile(null);
-        return;
-      }
-      setFile(selected);
-      if (!title) setTitle(selected.name.replace(/\.[^.]+$/, ''));
-      setError('');
-      setUploadStatus('idle');
-    }
+  const pickFile = (selected) => {
+    if (selected) setFile(selected);
   };
 
   const removeFile = () => {
     setFile(null);
-    setError('');
-    setProgress(0);
-    setUploadStatus('idle');
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!file) {
-      setError('Veuillez sélectionner un fichier');
-      return;
-    }
+  const upload = async () => {
+    if (!file) return;
 
+    const form = new FormData();
+    form.append("document", file);
     setLoading(true);
-    setError('');
-    setSuccess('');
-    setProgress(0);
-    setUploadStatus('uploading');
-
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('title', title);
-    formData.append('description', description);
 
     try {
-      // Simuler la progression
-      const progressInterval = setInterval(() => {
-        setProgress(prev => {
-          if (prev >= 90) {
-            clearInterval(progressInterval);
-            return 90;
-          }
-          return prev + 10;
-        });
-      }, 300);
-
-      const response = await api.post('/documents/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-        onUploadProgress: (progressEvent) => {
-          const percentCompleted = Math.round((progressEvent.loaded * 100) / progressEvent.total);
-          setProgress(percentCompleted);
-        }
+      await api.post("/documents/upload", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 120000,
       });
-
-      clearInterval(progressInterval);
-      setProgress(100);
-      setUploadStatus('processing');
-
-      setSuccess('Document uploadé avec succès ! Indexation en cours...');
-      setUploadStatus('done');
-
-      setTimeout(() => {
-        navigate('/');
-      }, 2000);
+      setToast({
+        message: "Document uploadé et en cours d'indexation",
+        type: "success",
+      });
+      setFile(null);
     } catch (err) {
-      setError(err.response?.data?.message || 'Erreur lors de l\'upload');
-      setUploadStatus('idle');
+      setToast({
+        message: err.response?.data?.message || "Erreur lors de l'upload",
+        type: "error",
+      });
     } finally {
       setLoading(false);
     }
   };
 
-  const getFileIcon = (mimeType) => {
-    if (mimeType?.includes('pdf')) return '📄';
-    if (mimeType?.includes('text')) return '📝';
-    if (mimeType?.includes('word')) return '📃';
-    return '📎';
+  const formatFileSize = (bytes) => {
+    if (bytes === 0) return "0 Bytes";
+    const k = 1024;
+    const sizes = ["Bytes", "KB", "MB", "GB"];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
   };
 
-  const getFileColor = (mimeType) => {
-    if (mimeType?.includes('pdf')) return 'danger';
-    if (mimeType?.includes('text')) return 'info';
-    if (mimeType?.includes('word')) return 'primary';
-    return 'secondary';
+  const getFileIcon = (fileName) => {
+    const ext = fileName.split('.').pop().toLowerCase();
+    if (ext === 'pdf') return <File className="h-6 w-6 text-red-500" />;
+    if (ext === 'docx') return <FileText className="h-6 w-6 text-blue-500" />;
+    return <FileText className="h-6 w-6 text-slate-500" />;
   };
 
   return (
-    <DashboardLayout>
-      <div className="mb-4">
-        <h4 className="fw-bold">📤 Uploader un document</h4>
-        <p className="text-muted small">Téléchargez vos documents pour les indexer et les rendre recherchables</p>
-      </div>
-
-      <div className="row g-4">
-        <div className="col-lg-8">
-          <div className="card-modern">
-            <div className="card-body">
-              <form onSubmit={handleSubmit}>
-                {/* Zone de drop */}
-                <div className="mb-4">
-                  <label className="fw-semibold small d-block mb-2">Fichier</label>
-                  {!file ? (
-                    <div 
-                      className="drop-zone"
-                      onDragOver={(e) => { e.preventDefault(); e.currentTarget.classList.add('dragover'); }}
-                      onDragLeave={(e) => e.currentTarget.classList.remove('dragover')}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        e.currentTarget.classList.remove('dragover');
-                        const dropped = e.dataTransfer.files[0];
-                        if (dropped) {
-                          const event = { target: { files: [dropped] } };
-                          handleFileChange(event);
-                        }
-                      }}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      <input 
-                        ref={fileInputRef}
-                        type="file" 
-                        className="d-none" 
-                        onChange={handleFileChange}
-                        accept=".pdf,.txt,.doc,.docx"
-                      />
-                      <div className="icon">📂</div>
-                      <h6 className="fw-semibold">Cliquez ou déposez votre fichier</h6>
-                      <p className="text-muted small mb-0">PDF, TXT, DOCX (max 10 Mo)</p>
-                    </div>
-                  ) : (
-                    <div className="d-flex align-items-center gap-3 p-3 bg-light rounded-3 border">
-                      <div className={`fs-2`}>{getFileIcon(file.type)}</div>
-                      <div className="flex-grow-1">
-                        <div className="fw-semibold">{file.name}</div>
-                        <div className="d-flex gap-3">
-                          <span className="text-muted small">{(file.size / 1024).toFixed(1)} KB</span>
-                          <span className={`badge-modern ${getFileColor(file.type)}`}>
-                            {file.type?.split('/').pop()?.toUpperCase() || 'Fichier'}
-                          </span>
-                        </div>
-                      </div>
-                      <button 
-                        type="button" 
-                        className="btn btn-outline-danger btn-sm rounded-circle p-2 lh-1"
-                        onClick={removeFile}
-                      >
-                        <X size={16} />
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Titre */}
-                <div className="mb-3">
-                  <label className="fw-semibold small d-block mb-1">Titre</label>
-                  <input 
-                    type="text" 
-                    className="input-modern" 
-                    placeholder="Titre du document" 
-                    value={title} 
-                    onChange={(e) => setTitle(e.target.value)} 
-                    required 
-                  />
-                </div>
-
-                {/* Description */}
-                <div className="mb-3">
-                  <label className="fw-semibold small d-block mb-1">Description</label>
-                  <textarea 
-                    className="input-modern" 
-                    rows="3" 
-                    placeholder="Description du document (optionnelle)" 
-                    value={description} 
-                    onChange={(e) => setDescription(e.target.value)} 
-                  />
-                </div>
-
-                {/* Progression */}
-                {uploadStatus !== 'idle' && (
-                  <div className="mb-3">
-                    <div className="d-flex justify-content-between align-items-center mb-1">
-                      <span className="small fw-semibold">
-                        {uploadStatus === 'uploading' && '⏫ Upload en cours...'}
-                        {uploadStatus === 'processing' && '⚙️ Indexation en cours...'}
-                        {uploadStatus === 'done' && '✅ Terminé !'}
-                      </span>
-                      <span className="small text-muted">{progress}%</span>
-                    </div>
-                    <div className="progress-modern">
-                      <div className="progress-bar" style={{ width: `${progress}%` }} />
-                    </div>
-                  </div>
-                )}
-
-                {/* Messages */}
-                {error && (
-                  <div className="alert alert-danger d-flex align-items-center gap-2 py-2">
-                    <AlertCircle size={18} />
-                    <span className="small">{error}</span>
-                  </div>
-                )}
-                {success && (
-                  <div className="alert alert-success d-flex align-items-center gap-2 py-2">
-                    <CheckCircle size={18} />
-                    <span className="small">{success}</span>
-                  </div>
-                )}
-
-                {/* Submit */}
-                <button 
-                  type="submit" 
-                  className="btn btn-gradient w-100 py-3" 
-                  disabled={loading || !file}
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 size={18} className="spinner-border spinner-border-sm me-2" />
-                      {uploadStatus === 'uploading' ? 'Upload en cours...' : 'Indexation en cours...'}
-                    </>
-                  ) : (
-                    <>
-                      <UploadIcon size={18} className="me-2" />
-                      Uploader et indexer
-                    </>
-                  )}
-                </button>
-              </form>
-            </div>
+    <div className="space-y-6 animate-fade-in-up">
+      <div className="glass-card rounded-2xl p-6">
+        <div className="flex items-start gap-4 mb-6">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
+            <Info className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="font-semibold text-slate-900">Instructions d'upload</h3>
+            <p className="mt-1 text-sm text-slate-500">
+              Les fichiers sont envoyés au backend Node.js puis indexés automatiquement
+              par le service Python RAG (chunking + embeddings).
+            </p>
           </div>
         </div>
 
-        {/* Sidebar info */}
-        <div className="col-lg-4">
-          <div className="card-modern">
-            <div className="card-body">
-              <h6 className="fw-bold mb-3">📋 Informations</h6>
-              <div className="d-flex align-items-center gap-3 mb-3">
-                <div className="bg-primary bg-opacity-10 p-2 rounded-3">
-                  <Zap size={20} className="text-primary" />
-                </div>
-                <div>
-                  <div className="fw-semibold small">Indexation automatique</div>
-                  <div className="text-muted small">Les documents sont indexés automatiquement</div>
-                </div>
-              </div>
-              <div className="d-flex align-items-center gap-3 mb-3">
-                <div className="bg-success bg-opacity-10 p-2 rounded-3">
-                  <FileCheck size={20} className="text-success" />
-                </div>
-                <div>
-                  <div className="fw-semibold small">Formats supportés</div>
-                  <div className="text-muted small">PDF, TXT, DOCX</div>
-                </div>
-              </div>
-              <div className="d-flex align-items-center gap-3">
-                <div className="bg-warning bg-opacity-10 p-2 rounded-3">
-                  <Clock size={20} className="text-warning" />
-                </div>
-                <div>
-                  <div className="fw-semibold small">Temps d'indexation</div>
-                  <div className="text-muted small">Variable selon la taille du document</div>
-                </div>
-              </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-red-100 text-red-600">
+              <File className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-xs font-medium text-slate-700">PDF</p>
+              <p className="text-[10px] text-slate-500">Documents PDF</p>
             </div>
           </div>
-
-          <div className="card-modern mt-3">
-            <div className="card-body">
-              <h6 className="fw-bold mb-2">💡 Astuce</h6>
-              <p className="text-muted small mb-0">
-                Pour une indexation plus rapide, utilisez des fichiers texte ou PDF bien structurés.
-              </p>
+          <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 text-blue-600">
+              <FileText className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-xs font-medium text-slate-700">DOCX</p>
+              <p className="text-[10px] text-slate-500">Word documents</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-200 text-slate-600">
+              <FileText className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-xs font-medium text-slate-700">TXT</p>
+              <p className="text-[10px] text-slate-500">Fichiers texte</p>
             </div>
           </div>
         </div>
       </div>
-    </DashboardLayout>
+
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          pickFile(e.dataTransfer.files?.[0]);
+        }}
+        className={`glass-card relative flex flex-col items-center justify-center border-2 border-dashed p-12 text-center transition-all duration-300 ${
+          dragging
+            ? "border-indigo-500 bg-indigo-50/80 scale-[1.02]"
+            : "border-slate-200 hover:border-indigo-300 hover:bg-slate-50/50"
+        } ${file ? "hidden" : ""}`}
+      >
+        <div className="mb-6 relative">
+          <div className="absolute inset-0 flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 blur-xl opacity-50 animate-pulse" />
+          <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-xl shadow-indigo-500/30">
+            <CloudUpload className="h-10 w-10" />
+          </div>
+        </div>
+
+        <h3 className="text-xl font-bold text-slate-900">
+          Glissez-déposez votre fichier ici
+        </h3>
+        <p className="mt-2 text-sm text-slate-500">
+          ou cliquez pour parcourir vos fichiers
+        </p>
+
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400">
+          <span className="px-2 py-1 rounded-full bg-slate-100">PDF</span>
+          <span className="px-2 py-1 rounded-full bg-slate-100">DOCX</span>
+          <span className="px-2 py-1 rounded-full bg-slate-100">TXT</span>
+          <span className="mx-2">•</span>
+          <span>Max 20 Mo</span>
+        </div>
+
+        <label className="btn-primary mt-8 cursor-pointer px-8 py-3 text-base">
+          Parcourir les fichiers
+          <input
+            type="file"
+            accept={ACCEPTED}
+            className="hidden"
+            onChange={(e) => pickFile(e.target.files?.[0])}
+          />
+        </label>
+      </div>
+
+      {file && (
+        <div className="glass-card rounded-2xl p-6 animate-fade-in-up">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="font-semibold text-slate-900">Fichier sélectionné</h3>
+            <button
+              onClick={removeFile}
+              className="text-slate-400 hover:text-red-500 transition-colors"
+              title="Supprimer le fichier"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-4 p-4 rounded-xl bg-gradient-to-r from-slate-50 to-indigo-50/50 border border-slate-200">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-white shadow-sm">
+              {getFileIcon(file.name)}
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="font-semibold text-slate-900 truncate">{file.name}</p>
+              <p className="text-sm text-slate-500">{formatFileSize(file.size)}</p>
+            </div>
+
+            <button
+              onClick={upload}
+              disabled={loading}
+              className="btn-primary shrink-0 !bg-gradient-to-r !from-emerald-500 !to-teal-600 !shadow-emerald-500/30 px-6 py-3"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  Indexation...
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-4 w-4 mr-2" />
+                  Lancer l'upload
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="mt-4 flex items-center gap-2 text-xs text-slate-400">
+            <Info className="h-3 w-3" />
+            <span>L'indexation peut prendre quelques secondes selon la taille du document.</span>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <Toast
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast(null)}
+        />
+      )}
+    </div>
   );
-};
-
-export default Upload;
+}

@@ -1,38 +1,49 @@
-const jwt = require('jsonwebtoken');
-const User = require('../models/User');
+const jwt = require("jsonwebtoken");
 
-const authMiddleware = async (req, res, next) => {
-  try {
-    const authHeader = req.headers.authorization;
-    
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ message: 'Token manquant ou invalide' });
-    }
+module.exports = (req, res, next) => {
+    try {
+        // 1. Récupérer le token
+        const authHeader = req.headers.authorization;
+        if (!authHeader) {
+            return res.status(401).json({ 
+                success: false,
+                message: "Token manquant" 
+            });
+        }
 
-    const token = authHeader.split(' ')[1];
-    
-    // Vérifier la signature du token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    
-    const user = await User.findById(decoded.userId);
-    if (!user) {
-      return res.status(401).json({ message: 'Utilisateur non trouvé' });
-    }
+        const token = authHeader.split(" ")[1];
+        if (!token) {
+            return res.status(401).json({ 
+                success: false,
+                message: "Token mal formé" 
+            });
+        }
 
-    req.user = user;
-    next();
-  } catch (error) {
-    console.error('Auth error:', error.message);
-    
-    if (error.name === 'JsonWebTokenError') {
-      return res.status(401).json({ message: 'Token invalide' });
+        // 2. Vérifier le token
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        
+        // 3. Vérifier que le token contient un id
+        if (!decoded || !decoded.id) {
+            return res.status(401).json({ 
+                success: false,
+                message: "Token invalide (id manquant)" 
+            });
+        }
+
+        // 4. Attacher l'utilisateur à la requête
+        req.user = {
+            id: decoded.id,
+            email: decoded.email,
+        };
+
+        console.log(`✅ Utilisateur authentifié : ${req.user.email} (ID: ${req.user.id})`);
+        next();
+
+    } catch (err) {
+        console.error("❌ Erreur d'authentification :", err.message);
+        return res.status(401).json({ 
+            success: false,
+            message: "Token invalide ou expiré" 
+        });
     }
-    if (error.name === 'TokenExpiredError') {
-      return res.status(401).json({ message: 'Token expiré' });
-    }
-    
-    return res.status(401).json({ message: 'Erreur d\'authentification' });
-  }
 };
-
-module.exports = authMiddleware;

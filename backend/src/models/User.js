@@ -1,34 +1,46 @@
-const pool = require('../config/db');
-const bcrypt = require('bcryptjs');
+const { pool } = require("../config/db");
 
-const User = {
-  async create({ email, password, fullName }) {
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const result = await pool.query(
-      `INSERT INTO users (email, password_hash, full_name) 
-       VALUES ($1, $2, $3) 
-       RETURNING id, email, full_name, role, created_at`,
-      [email, hashedPassword, fullName]
-    );
-    return result.rows[0];
-  },
+class User {
 
-  async findByEmail(email) {
-    const result = await pool.query(`SELECT * FROM users WHERE email = $1`, [email]);
-    return result.rows[0] || null;
-  },
+    static async create(name, email, password) {
+        const query = `
+            INSERT INTO users (name, email, password)
+            VALUES ($1, $2, $3)
+            RETURNING id, name, email, created_at
+        `;
+        const values = [name, email, password];
+        const { rows } = await pool.query(query, values);
+        return rows[0];
+    }
 
-  async findById(id) {
-    const result = await pool.query(
-      `SELECT id, email, full_name, role, created_at FROM users WHERE id = $1`,
-      [id]
-    );
-    return result.rows[0] || null;
-  },
+    static async findByEmail(email) {
+        const { rows } = await pool.query(
+            "SELECT * FROM users WHERE email = $1",
+            [email]
+        );
+        return rows[0];
+    }
 
-  async comparePassword(password, hashedPassword) {
-    return bcrypt.compare(password, hashedPassword);
-  }
-};
+    static async findById(id) {
+        const { rows } = await pool.query(
+            "SELECT id, name, email, created_at FROM users WHERE id = $1",
+            [id]
+        );
+        return rows[0];
+    }
+
+    static async updatePassword(email, passwordHash) {
+        const { rows } = await pool.query(
+            `UPDATE users SET password = $1 WHERE email = $2 
+             RETURNING id, name, email`,
+            [passwordHash, email]
+        );
+        return rows[0];
+    }
+
+    static async delete(id) {
+        await pool.query("DELETE FROM users WHERE id = $1", [id]);
+    }
+}
 
 module.exports = User;

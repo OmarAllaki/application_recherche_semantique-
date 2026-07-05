@@ -1,45 +1,75 @@
 import os
-import ollama
-import concurrent.futures
+import requests
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dotenv import load_dotenv
 
 load_dotenv()
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "nomic-embed-text")
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+MODEL = os.getenv("OLLAMA_MODEL", "nomic-embed-text")
 
-ollama_client = ollama.Client(host=OLLAMA_HOST)
+class EmbeddingEngine:
+    def __init__(self):
+        self.url = f"{OLLAMA_HOST}/api/embeddings"
+        self.model = MODEL
+        self.expected_dimension = None
 
-def get_embedding(text):
-    try:
-        return ollama_client.embeddings(model=OLLAMA_MODEL, prompt=text)['embedding']
-    except Exception as e:
-        print(f"   ❌ Erreur embedding: {e}")
-        return [0.0] * 768
+    def embed(self, text):
+        response = requests.post(
+            self.url,
+            json={"model": self.model, "prompt": text},
+            timeout=120
+        )
+        response.raise_for_status()
+        data = response.json()
+        embedding = data.get("embedding")
+        if not embedding:
+            raise ValueError("Aucun vecteur retourné")
+        if self.expected_dimension is None:
+            self.expected_dimension = len(embedding)
+            print(f"🔍 Dimension du vecteur : {self.expected_dimension}")
+        return embedding
 
-def get_embeddings_batch(texts, max_workers=4):
-    total = len(texts)
-    print(f"   🧠 {total} embeddings avec {max_workers} threads...")
-    embeddings = []
-    
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(get_embedding, text): i for i, text in enumerate(texts)}
-        for i, future in enumerate(concurrent.futures.as_completed(futures)):
+    def embed_batch(self, texts, batch_size=50, max_workers=8):
+        """Génère des embeddings en lot avec traitement parallèle pour accélérer"""
+        embeddings = [None] * len(texts)
+        total = len(texts)
+        
+        def process_chunk(index_text):
+            index, text = index_text
             try:
-                embeddings.append(future.result(timeout=60))
+                return index, self.embed(text)
             except Exception as e:
-                print(f"   ❌ Erreur chunk {i}: {e}")
-                embeddings.append([0.0] * 768)
-            if (i + 1) % 10 == 0 or i + 1 == total:
-                print(f"   ⏳ {i+1}/{total}")
-    
-    return embeddings
+                print(f"⚠️ Erreur embedding pour chunk {index}: {e}")
+                return index, None
+        
+        # Traitement parallèle des chunks avec plus de workers pour la vitesse
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = []
+            for i in range(0, total, batch_size):
+                batch = texts[i:i + batch_size]
+                batch_indices = list(range(i, min(i + batch_size, total)))
+                batch_pairs = list(zip(batch_indices, batch))
+                
+                batch_futures = executor.map(process_chunk, batch_pairs)
+                futures.extend(batch_futures)
+                
+                # Afficher la progression
+                if (i + batch_size) % 25 == 0 or (i + batch_size) >= total:
+                    print(f"   📊 {min(i + batch_size, total)}/{total} chunks traités")
+            
+            # Collecter les résultats
+            for index, embedding in futures:
+                if index < len(embeddings):
+                    embeddings[index] = embedding
+        
+        return embeddings
+
+embedding_engine = EmbeddingEngine()
 
 def test_ollama():
     try:
-        ollama_client.embeddings(model=OLLAMA_MODEL, prompt="test")
-        print(f"✅ Ollama connecté avec {OLLAMA_MODEL}")
-        return True
-    except Exception as e:
-        print(f"❌ Ollama: {e}")
-        return False
+        vec = embedding_engine.embed("health check")
+        print(f"✅ Ollama embeddings OK (dimension {len(vec)})")
+    except Exception as exc:
+        print(f"⚠️ Ollama indisponible : {exc}")

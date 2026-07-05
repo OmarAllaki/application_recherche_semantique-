@@ -1,11 +1,13 @@
 module.exports = (err, req, res, next) => {
-  console.error('❌ Error:', err);
+    console.error('❌ Error Handler:', {
+        message: err.message,
+        stack: err.stack,
+        status: err.status
+    });
 
-  const status = err.status || 500;
-  const message = err.message || 'Erreur interne du serveur';
-
-  res.status(status).json({
-    message,
-    ...(process.env.NODE_ENV === 'development' && { stack: err.stack })
-  });
+    res.status(err.status || 500).json({
+        success: false,
+        message: err.message || "Erreur serveur interne",
+        ...(process.env.NODE_ENV === 'development' && { stack: err.stack })
+    });
 };

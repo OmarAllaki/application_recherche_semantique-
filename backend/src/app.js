@@ -1,37 +1,52 @@
-const express = require('express');
-const cors = require('cors');
-const path = require('path');
-require('dotenv').config();
+const express = require("express");
+const cors = require("cors");
+const helmet = require("helmet");
+const morgan = require("morgan");
 
-const authRoutes = require('./routes/authRoutes');
-const documentRoutes = require('./routes/documentRoutes');
-const errorHandler = require('./middleware/errorHandler');
+const authRoutes = require("./routes/authRoutes");
+const documentRoutes = require("./routes/documentRoutes");
+const searchRoutes = require("./routes/searchRoutes");
+const askRoutes = require("./routes/askRoutes");
+const conversationRoutes = require("./routes/conversationRoutes");
+
+const errorHandler = require("./middleware/errorHandler");
 
 const app = express();
 
-// Middleware
-app.use(cors({
-  origin: ['http://localhost:5173', 'http://localhost:3000'],
-  credentials: true
-}));
+app.use(cors());
+
+app.use(helmet());
+
+app.use(morgan("dev"));
+
 app.use(express.json());
+
 app.use(express.urlencoded({ extended: true }));
-app.use('/uploads', express.static(path.join(__dirname, '../../uploads')));
 
-// Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/documents', documentRoutes);
+app.use("/uploads", express.static("uploads"));
 
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'OK',
-    service: 'backend-nodejs',
-    timestamp: new Date().toISOString()
-  });
+app.get("/", (req, res) => {
+
+    res.json({
+
+        success: true,
+
+        message: "Semantic Search API"
+
+    });
+
 });
 
-// Error handler
+app.use("/api/auth", authRoutes);
+
+app.use("/api/documents", documentRoutes);
+
+app.use("/api/search", searchRoutes);
+
+app.use("/api/ask", askRoutes);
+
+app.use("/api/conversations", conversationRoutes);
+
 app.use(errorHandler);
 
 module.exports = app;
