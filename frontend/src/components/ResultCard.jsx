@@ -1,7 +1,7 @@
 import HighlightText from "./HighlightText";
 import { Eye } from "lucide-react";
 
-export default function ResultCard({ result, onViewDocument }) {
+export default function ResultCard({ result, onViewDocument, query }) {
   return (
     <div className="glass-card p-5">
       <div className="flex items-start justify-between gap-4">
@@ -31,7 +31,7 @@ export default function ResultCard({ result, onViewDocument }) {
       </div>
 
       <p className="mt-3 text-sm leading-relaxed text-slate-600">
-        <HighlightText html={result.snippet_html || result.snippet} />
+        <HighlightText html={result.snippet_html || result.snippet} query={query} />
       </p>
     </div>
   );

@@ -7,6 +7,7 @@ import {
   Save,
   Trash2,
   X,
+  Eye,
 } from "lucide-react";
 
 const statusMeta = {
@@ -45,6 +46,7 @@ export default function DocumentsTable({
   onDelete,
   onReindex,
   onRename,
+  onViewDocument,
 }) {
   const [editingId, setEditingId] = useState(null);
   const [draftName, setDraftName] = useState("");
@@ -202,6 +204,17 @@ export default function DocumentsTable({
                           <RefreshCcw className="h-4 w-4" />
                         )}
                       </button>
+                      {onViewDocument && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => onViewDocument(doc)}
+                          disabled={isBusy}
+                          title="Voir les chunks"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="icon-btn icon-btn-danger"

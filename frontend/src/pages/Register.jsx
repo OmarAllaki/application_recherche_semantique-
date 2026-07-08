@@ -68,7 +68,7 @@ export default function Register() {
             <User className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               className="input-field pl-10"
-              placeholder="Jean Dupont"
+              placeholder="Nom complet"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required

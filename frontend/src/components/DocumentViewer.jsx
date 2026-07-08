@@ -3,16 +3,17 @@ import { X, Loader2, FileText, Search, Highlighter } from "lucide-react";
 import HighlightText from "./HighlightText";
 import api from "../api/axiosConfig";
 
-export default function DocumentViewer({ document, query, onClose, mode = "normal" }) {
+export default function DocumentViewer({ document, query, onClose, mode = "normal", showChunksOnly = false }) {
   const [loading, setLoading] = useState(true);
   const [content, setContent] = useState("");
   const [chunks, setChunks] = useState([]);
 
   useEffect(() => {
-    if (document?.document_id) {
-      fetchDocumentContent(document.document_id);
+    const docId = document?.document_id || document?.id;
+    if (docId) {
+      fetchDocumentContent(docId);
     }
-  }, [document?.document_id]);
+  }, [document?.document_id, document?.id]);
 
   const fetchDocumentContent = async (docId) => {
     try {
@@ -80,10 +81,42 @@ export default function DocumentViewer({ document, query, onClose, mode = "norma
               <Loader2 className="h-8 w-8 animate-spin text-indigo-500" />
               <span className="mt-3 text-slate-500">Chargement du document...</span>
             </div>
+          ) : showChunksOnly ? (
+            chunks.length > 0 ? (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2 mb-4">
+                  <span className="text-sm font-semibold text-slate-700">
+                    {chunks.length} chunk{chunks.length > 1 ? 's' : ''} disponible{chunks.length > 1 ? 's' : ''}
+                  </span>
+                </div>
+                {chunks.map((chunk, index) => (
+                  <div key={index} className="rounded-xl bg-white border border-slate-200 p-5 shadow-sm hover:border-indigo-300 transition-colors">
+                    <div className="flex items-center gap-2 mb-3">
+                      <span className="text-xs font-semibold text-indigo-600 bg-indigo-100 px-2 py-1 rounded-lg">
+                        Chunk #{chunk.chunk_index || index + 1}
+                      </span>
+                      {chunk.token_count && (
+                        <span className="text-xs text-slate-400">
+                          {chunk.token_count} tokens
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm leading-relaxed text-slate-700">
+                      <HighlightText html={chunk.content} query={query} />
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center py-16">
+                <FileText className="h-12 w-12 text-slate-300 mb-3" />
+                <p className="text-slate-500">Aucun chunk disponible</p>
+              </div>
+            )
           ) : content ? (
             <div className="prose prose-slate prose-lg max-w-none">
               <div className="rounded-xl bg-white border border-slate-200 p-6 shadow-sm">
-                <HighlightText html={content} />
+                <HighlightText html={content} query={query} />
               </div>
             </div>
           ) : chunks.length > 0 ? (
@@ -106,7 +139,7 @@ export default function DocumentViewer({ document, query, onClose, mode = "norma
                     )}
                   </div>
                   <p className="text-sm leading-relaxed text-slate-700">
-                    <HighlightText html={chunk.content} />
+                    <HighlightText html={chunk.content} query={query} />
                   </p>
                 </div>
               ))}

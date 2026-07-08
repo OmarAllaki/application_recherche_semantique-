@@ -11,6 +11,7 @@ import api from "../api/axiosConfig";
 import StatCard from "../components/StatCard";
 import Toast from "../components/Toast";
 import DocumentsTable from "../components/DocumentsTable";
+import DocumentViewer from "../components/DocumentViewer";
 
 export default function Dashboard() {
   const [stats, setStats] = useState(null);
@@ -18,6 +19,7 @@ export default function Dashboard() {
   const [busyId, setBusyId] = useState(null);
   const [loadingDocs, setLoadingDocs] = useState(true);
   const [toast, setToast] = useState(null);
+  const [selectedDocument, setSelectedDocument] = useState(null);
   const user = JSON.parse(localStorage.getItem("user") || "{}");
 
   const fetchDashboard = async () => {
@@ -96,6 +98,14 @@ export default function Dashboard() {
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleViewDocument = (doc) => {
+    setSelectedDocument(doc);
+  };
+
+  const handleCloseViewer = () => {
+    setSelectedDocument(null);
   };
 
   return (
@@ -187,6 +197,7 @@ export default function Dashboard() {
             onDelete={deleteDocument}
             onReindex={reindexDocument}
             onRename={renameDocument}
+            onViewDocument={handleViewDocument}
           />
         )}
       </div>
@@ -196,6 +207,16 @@ export default function Dashboard() {
           message={toast.message}
           type={toast.type}
           onClose={() => setToast(null)}
+        />
+      )}
+
+      {selectedDocument && (
+        <DocumentViewer
+          document={selectedDocument}
+          query=""
+          mode="normal"
+          onClose={handleCloseViewer}
+          showChunksOnly={true}
         />
       )}
     </div>

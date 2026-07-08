@@ -1,7 +1,7 @@
 import { FileText, Layers, Eye } from "lucide-react";
 import HighlightText from "./HighlightText";
 
-export default function DocumentAnswerCard({ docAnswer, onViewDocument }) {
+export default function DocumentAnswerCard({ docAnswer, onViewDocument, query }) {
   return (
     <div className="glass-card overflow-hidden !p-0">
       <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-gradient-to-r from-indigo-50 to-violet-50 px-5 py-4">
@@ -38,7 +38,7 @@ export default function DocumentAnswerCard({ docAnswer, onViewDocument }) {
             Réponse RAG
           </div>
           <p className="text-sm leading-relaxed text-slate-700">
-            <HighlightText html={docAnswer.answer_html || docAnswer.answer} />
+            <HighlightText html={docAnswer.answer_html || docAnswer.answer} query={query} />
           </p>
         </div>
 
@@ -52,7 +52,7 @@ export default function DocumentAnswerCard({ docAnswer, onViewDocument }) {
                 key={i}
                 className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-sm text-slate-600"
               >
-                <HighlightText html={passage.snippet_html || passage.snippet} />
+                <HighlightText html={passage.snippet_html || passage.snippet} query={query} />
                 {passage.page_number && (
                   <span className="mt-1 block text-xs text-slate-400">
                     Page {passage.page_number}

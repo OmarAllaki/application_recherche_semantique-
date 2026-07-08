@@ -8,7 +8,6 @@ import {
   LogOut,
   Sparkles,
   ChevronRight,
-  Layers,
 } from "lucide-react";
 
 const navItems = [
@@ -17,7 +16,6 @@ const navItems = [
   { name: "Upload", path: "/upload", icon: Upload, description: "Ajouter des documents" },
   { name: "Chat RAG", path: "/chatbot", icon: MessageCircle, description: "Assistant IA" },
   { name: "Historique", path: "/documents", icon: FileText, description: "Vos documents" },
-  { name: "Chunks", path: "/chunks", icon: Layers, description: "Visualiser les chunks" },
 ];
 
 export default function Sidebar() {

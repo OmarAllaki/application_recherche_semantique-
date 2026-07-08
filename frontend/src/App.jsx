@@ -9,7 +9,6 @@ import Chatbot from "./pages/Chatbot";
 import Search from "./pages/Search";
 import Upload from "./pages/Upload";
 import ConversationHistory from "./pages/ConversationHistory";
-import Chunks from "./pages/Chunks";
 
 import DashboardLayout from "./layouts/DashboardLayout";
 import ProtectedRoute from "./components/ProtectedRoute";
@@ -34,7 +33,6 @@ export default function App() {
           <Route path="/upload" element={<Upload />} />
           <Route path="/chatbot" element={<Chatbot />} />
           <Route path="/documents" element={<ConversationHistory />} />
-          <Route path="/chunks" element={<Chunks />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />

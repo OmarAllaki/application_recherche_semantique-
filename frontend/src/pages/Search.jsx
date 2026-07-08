@@ -106,6 +106,7 @@ export default function Search() {
                 key={doc.document_id} 
                 docAnswer={doc} 
                 onViewDocument={handleViewDocument}
+                query={query}
               />
             ))}
           </div>
@@ -126,6 +127,7 @@ export default function Search() {
               key={`${result.document_id}-${result.chunk_index}-${index}`} 
               result={result} 
               onViewDocument={handleViewDocument}
+              query={query}
             />
           ))}
         </div>
