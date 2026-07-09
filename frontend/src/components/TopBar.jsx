@@ -1,5 +1,5 @@
 import { useLocation } from "react-router-dom";
-import { Bell, Circle } from "lucide-react";
+import { Circle } from "lucide-react";
 
 const titles = {
   "/": "Dashboard",
@@ -23,10 +23,6 @@ export default function TopBar() {
           Service RAG connecté
         </div>
       </div>
-
-      <button className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition hover:border-indigo-200 hover:text-indigo-600">
-        <Bell className="h-4 w-4" />
-      </button>
     </header>
   );
 }

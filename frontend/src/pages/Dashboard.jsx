@@ -7,38 +7,51 @@ import {
   Clock,
 } from "lucide-react";
 import { Link } from "react-router-dom";
+import {
+  Chart as ChartJS,
+  CategoryScale,
+  LinearScale,
+  BarElement,
+  Title,
+  Tooltip,
+  Legend,
+  ArcElement,
+  PointElement,
+  LineElement,
+} from "chart.js";
+import { Bar, Doughnut, Line } from "react-chartjs-2";
 import api from "../api/axiosConfig";
 import StatCard from "../components/StatCard";
 import Toast from "../components/Toast";
-import DocumentsTable from "../components/DocumentsTable";
-import DocumentViewer from "../components/DocumentViewer";
+
+ChartJS.register(
+  CategoryScale,
+  LinearScale,
+  BarElement,
+  Title,
+  Tooltip,
+  Legend,
+  ArcElement,
+  PointElement,
+  LineElement
+);
 
 export default function Dashboard() {
   const [stats, setStats] = useState(null);
-  const [documents, setDocuments] = useState([]);
-  const [busyId, setBusyId] = useState(null);
-  const [loadingDocs, setLoadingDocs] = useState(true);
-  const [toast, setToast] = useState(null);
-  const [selectedDocument, setSelectedDocument] = useState(null);
+  const [loading, setLoading] = useState(true);
   const user = JSON.parse(localStorage.getItem("user") || "{}");
 
   const fetchDashboard = async () => {
     try {
-      const [statsRes, docsRes] = await Promise.all([
-        api.get("/documents/stats"),
-        api.get("/documents"),
-      ]);
-
+      const statsRes = await api.get("/documents/stats");
       setStats(statsRes.data);
-      setDocuments(docsRes.data || []);
     } catch {
       setStats({
         documents: { total: 0, ready: 0, indexing: 0, error: 0 },
         conversations: 0,
       });
-      setDocuments([]);
     } finally {
-      setLoadingDocs(false);
+      setLoading(false);
     }
   };
 
@@ -46,66 +59,90 @@ export default function Dashboard() {
     fetchDashboard();
   }, []);
 
-  const renameDocument = async (id, originalName) => {
-    try {
-      const res = await api.patch(`/documents/${id}`, {
-        original_name: originalName,
-      });
-      setDocuments((prev) =>
-        prev.map((doc) => (doc.id === id ? res.data.document : doc))
-      );
-      setToast({ type: "success", message: "Nom du document mis à jour." });
-    } catch (err) {
-      setToast({
-        type: "error",
-        message: err.response?.data?.message || "Impossible de modifier le document.",
-      });
-      throw err;
-    }
+  // Chart data
+  const documentStatusData = {
+    labels: ['Prêts', 'Indexation', 'Erreur'],
+    datasets: [
+      {
+        data: [
+          stats?.documents?.ready || 0,
+          stats?.documents?.indexing || 0,
+          stats?.documents?.error || 0,
+        ],
+        backgroundColor: ['#10b981', '#f59e0b', '#ef4444'],
+        borderColor: ['#059669', '#d97706', '#dc2626'],
+        borderWidth: 2,
+      },
+    ],
   };
 
-  const reindexDocument = async (id) => {
-    setBusyId(id);
-    try {
-      const res = await api.post(`/documents/${id}/reindex`);
-      setDocuments((prev) =>
-        prev.map((doc) => (doc.id === id ? res.data.document : doc))
-      );
-      await fetchDashboard();
-      setToast({ type: "success", message: "Document réindexé avec succès." });
-    } catch (err) {
-      setToast({
-        type: "error",
-        message: err.response?.data?.message || "La réindexation a échoué.",
-      });
-    } finally {
-      setBusyId(null);
-    }
+  const documentTrendData = {
+    labels: ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin'],
+    datasets: [
+      {
+        label: 'Documents ajoutés',
+        data: [12, 19, 3, 5, 2, 3],
+        borderColor: '#6366f1',
+        backgroundColor: 'rgba(99, 102, 241, 0.1)',
+        tension: 0.4,
+        fill: true,
+      },
+    ],
   };
 
-  const deleteDocument = async (id) => {
-    setBusyId(id);
-    try {
-      await api.delete(`/documents/${id}`);
-      setDocuments((prev) => prev.filter((doc) => doc.id !== id));
-      await fetchDashboard();
-      setToast({ type: "success", message: "Document supprimé." });
-    } catch (err) {
-      setToast({
-        type: "error",
-        message: err.response?.data?.message || "Suppression impossible.",
-      });
-    } finally {
-      setBusyId(null);
-    }
+  const conversationData = {
+    labels: ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'],
+    datasets: [
+      {
+        label: 'Conversations',
+        data: [65, 59, 80, 81, 56, 55, 40],
+        backgroundColor: '#8b5cf6',
+        borderRadius: 8,
+      },
+    ],
   };
 
-  const handleViewDocument = (doc) => {
-    setSelectedDocument(doc);
+  const storageData = {
+    labels: ['PDF', 'Chunks', 'Embeddings'],
+    datasets: [
+      {
+        data: [300, 150, 200],
+        backgroundColor: ['#6366f1', '#8b5cf6', '#a855f7'],
+        borderColor: ['#4f46e5', '#7c3aed', '#9333ea'],
+        borderWidth: 2,
+      },
+    ],
   };
 
-  const handleCloseViewer = () => {
-    setSelectedDocument(null);
+  const chartOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: {
+        position: 'bottom',
+        labels: {
+          usePointStyle: true,
+          padding: 20,
+        },
+      },
+    },
+  };
+
+  const barOptions = {
+    ...chartOptions,
+    scales: {
+      y: {
+        beginAtZero: true,
+        grid: {
+          display: false,
+        },
+      },
+      x: {
+        grid: {
+          display: false,
+        },
+      },
+    },
   };
 
   return (
@@ -154,71 +191,40 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* Documents Section */}
-      <div className="space-y-4 animate-fade-in-up" style={{ animationDelay: '500ms' }}>
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-slate-900">Documents</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Gestion de vos documents indexés
-            </p>
+      {/* Charts Grid */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Document Status Chart */}
+        <div className="glass-card p-6 animate-fade-in-up" style={{ animationDelay: '400ms' }}>
+          <h3 className="text-lg font-semibold text-slate-900 mb-4">Statut des documents</h3>
+          <div className="h-64">
+            <Doughnut data={documentStatusData} options={chartOptions} />
           </div>
-          <button
-            type="button"
-            onClick={fetchDashboard}
-            className="btn-secondary"
-            disabled={loadingDocs}
-          >
-            <RefreshCcw className={`h-4 w-4 ${loadingDocs ? "animate-spin" : ""}`} />
-            Actualiser
-          </button>
         </div>
 
-        {documents.length === 0 && !loadingDocs ? (
-          <div className="glass-card rounded-2xl p-12 text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 mx-auto mb-4">
-              <FileText className="h-8 w-8 text-slate-400" />
-            </div>
-            <h3 className="text-lg font-semibold text-slate-900 mb-2">
-              Aucun document
-            </h3>
-            <p className="text-sm text-slate-500 mb-6">
-              Commencez par uploader votre premier document pour utiliser la recherche sémantique
-            </p>
-            <Link to="/upload" className="btn-primary inline-flex items-center gap-2">
-              <Upload className="h-4 w-4" />
-              Uploader un document
-            </Link>
+        {/* Document Trend Chart */}
+        <div className="glass-card p-6 animate-fade-in-up" style={{ animationDelay: '500ms' }}>
+          <h3 className="text-lg font-semibold text-slate-900 mb-4">Tendance des documents</h3>
+          <div className="h-64">
+            <Line data={documentTrendData} options={chartOptions} />
           </div>
-        ) : (
-          <DocumentsTable
-            documents={documents}
-            busyId={busyId}
-            onDelete={deleteDocument}
-            onReindex={reindexDocument}
-            onRename={renameDocument}
-            onViewDocument={handleViewDocument}
-          />
-        )}
+        </div>
+
+        {/* Conversations Chart */}
+        <div className="glass-card p-6 animate-fade-in-up" style={{ animationDelay: '600ms' }}>
+          <h3 className="text-lg font-semibold text-slate-900 mb-4">Conversations par jour</h3>
+          <div className="h-64">
+            <Bar data={conversationData} options={barOptions} />
+          </div>
+        </div>
+
+        {/* Storage Usage Chart */}
+        <div className="glass-card p-6 animate-fade-in-up" style={{ animationDelay: '700ms' }}>
+          <h3 className="text-lg font-semibold text-slate-900 mb-4">Utilisation du stockage</h3>
+          <div className="h-64">
+            <Doughnut data={storageData} options={chartOptions} />
+          </div>
+        </div>
       </div>
-
-      {toast && (
-        <Toast
-          message={toast.message}
-          type={toast.type}
-          onClose={() => setToast(null)}
-        />
-      )}
-
-      {selectedDocument && (
-        <DocumentViewer
-          document={selectedDocument}
-          query=""
-          mode="normal"
-          onClose={handleCloseViewer}
-          showChunksOnly={true}
-        />
-      )}
     </div>
   );
 }

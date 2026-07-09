@@ -8,6 +8,7 @@ import Dashboard from "./pages/Dashboard";
 import Chatbot from "./pages/Chatbot";
 import Search from "./pages/Search";
 import Upload from "./pages/Upload";
+import Documents from "./pages/Documents";
 import ConversationHistory from "./pages/ConversationHistory";
 
 import DashboardLayout from "./layouts/DashboardLayout";
@@ -29,10 +30,11 @@ export default function App() {
           }
         >
           <Route path="/" element={<Dashboard />} />
+          <Route path="/documents" element={<Documents />} />
           <Route path="/search" element={<Search />} />
           <Route path="/upload" element={<Upload />} />
           <Route path="/chatbot" element={<Chatbot />} />
-          <Route path="/documents" element={<ConversationHistory />} />
+          <Route path="/conversation-history" element={<ConversationHistory />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />

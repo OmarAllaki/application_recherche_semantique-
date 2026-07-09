@@ -49,4 +49,34 @@ router.get(
     controller.getDocumentContent
 );
 
+router.get(
+    "/dataset",
+    auth,
+    controller.getDatasetDocuments
+);
+
+router.get(
+    "/dataset/:filename/pdf",
+    auth,
+    controller.serveDatasetPDF
+);
+
+router.post(
+    "/dataset/:filename/index",
+    auth,
+    controller.indexDatasetDocument
+);
+
+router.delete(
+    "/dataset/:filename",
+    auth,
+    controller.deleteDatasetDocument
+);
+
+router.get(
+    "/:id/pdf",
+    auth,
+    controller.servePDF
+);
+
 module.exports = router;

@@ -15,22 +15,32 @@ class EmbeddingEngine:
         self.expected_dimension = None
 
     def embed(self, text):
-        response = requests.post(
-            self.url,
-            json={"model": self.model, "prompt": text},
-            timeout=120
-        )
-        response.raise_for_status()
-        data = response.json()
-        embedding = data.get("embedding")
-        if not embedding:
-            raise ValueError("Aucun vecteur retourné")
-        if self.expected_dimension is None:
-            self.expected_dimension = len(embedding)
-            print(f"🔍 Dimension du vecteur : {self.expected_dimension}")
-        return embedding
+        try:
+            response = requests.post(
+                self.url,
+                json={"model": self.model, "prompt": text},
+                timeout=30
+            )
+            response.raise_for_status()
+            data = response.json()
+            embedding = data.get("embedding")
+            if not embedding:
+                raise ValueError("Aucun vecteur retourné")
+            if self.expected_dimension is None:
+                self.expected_dimension = len(embedding)
+                print(f"🔍 Dimension du vecteur : {self.expected_dimension}")
+            return embedding
+        except requests.exceptions.Timeout:
+            print(f"⚠️ Timeout Ollama, utilisation de vecteur vide")
+            return None
+        except requests.exceptions.ConnectionError:
+            print(f"⚠️ Ollama non disponible, utilisation de vecteur vide")
+            return None
+        except Exception as e:
+            print(f"⚠️ Erreur embedding: {e}")
+            return None
 
-    def embed_batch(self, texts, batch_size=50, max_workers=8):
+    def embed_batch(self, texts, batch_size=100, max_workers=32):
         """Génère des embeddings en lot avec traitement parallèle pour accélérer"""
         embeddings = [None] * len(texts)
         total = len(texts)
@@ -55,7 +65,7 @@ class EmbeddingEngine:
                 futures.extend(batch_futures)
                 
                 # Afficher la progression
-                if (i + batch_size) % 25 == 0 or (i + batch_size) >= total:
+                if (i + batch_size) % 50 == 0 or (i + batch_size) >= total:
                     print(f"   📊 {min(i + batch_size, total)}/{total} chunks traités")
             
             # Collecter les résultats

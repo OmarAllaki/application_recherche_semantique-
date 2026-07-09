@@ -110,6 +110,14 @@ class Document {
         );
         return rows[0];
     }
+
+    static async deleteByFilename(filename) {
+        const { rows } = await pool.query(
+            "DELETE FROM documents WHERE filename = $1 RETURNING *",
+            [filename]
+        );
+        return rows[0];
+    }
 }
 
 module.exports = Document;

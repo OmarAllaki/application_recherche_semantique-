@@ -1,5 +1,6 @@
 const axios = require("axios");
 const path = require("path");
+const fs = require("fs");
 const Document = require("../models/Document");
 const { pool } = require("../config/db");
 
@@ -264,6 +265,225 @@ exports.getDocumentContent = async (req, res) => {
         });
     } catch (err) {
         console.error("❌ Erreur getDocumentContent:", err);
+        res.status(500).json({
+            success: false,
+            message: err.message,
+        });
+    }
+};
+
+exports.getDatasetDocuments = async (req, res) => {
+    try {
+        // Look for documents_pdf in backend directory
+        const datasetPath = path.join(__dirname, "../../documents_pdf");
+        
+        console.log("📂 Dataset path:", datasetPath);
+        console.log("📂 Path exists:", fs.existsSync(datasetPath));
+        
+        if (!fs.existsSync(datasetPath)) {
+            console.log("❌ Dataset path does not exist");
+            return res.json([]);
+        }
+
+        const allFiles = fs.readdirSync(datasetPath);
+        console.log("📂 Total files in dataset:", allFiles.length);
+        
+        const files = allFiles.filter(file => 
+            file.toLowerCase().endsWith('.pdf')
+        );
+        console.log("📂 PDF files:", files.length);
+
+        // Limit to first 100 files to avoid performance issues
+        const limitedFiles = files.slice(0, 100);
+
+        const documents = limitedFiles.map(filename => {
+            const filePath = path.join(datasetPath, filename);
+            const stats = fs.statSync(filePath);
+            
+            return {
+                id: filename,
+                filename: filename,
+                original_name: filename,
+                file_size: stats.size,
+                mime_type: 'application/pdf',
+                created_at: stats.birthtime,
+                updated_at: stats.mtime,
+                status: 'READY',
+                is_dataset: true
+            };
+        });
+
+        console.log("✅ Returning dataset documents:", documents.length);
+        res.json(documents);
+    } catch (err) {
+        console.error("❌ Erreur getDatasetDocuments:", err);
+        res.status(500).json({
+            success: false,
+            message: err.message,
+        });
+    }
+};
+
+exports.servePDF = async (req, res) => {
+    try {
+        if (!req.user || !req.user.id) {
+            return res.status(401).json({
+                success: false,
+                message: "Utilisateur non authentifié",
+            });
+        }
+
+        const document = await Document.findByIdForUser(req.params.id, req.user.id);
+        if (!document) {
+            return res.status(404).json({
+                success: false,
+                message: "Document introuvable",
+            });
+        }
+
+        const filePath = path.join(__dirname, "../../uploads", document.filename);
+        
+        if (!fs.existsSync(filePath)) {
+            return res.status(404).json({
+                success: false,
+                message: "Fichier introuvable",
+            });
+        }
+
+        res.sendFile(filePath);
+    } catch (err) {
+        console.error("❌ Erreur servePDF:", err);
+        res.status(500).json({
+            success: false,
+            message: err.message,
+        });
+    }
+};
+
+exports.serveDatasetPDF = async (req, res) => {
+    try {
+        const filename = req.params.filename;
+        const datasetPath = path.join(__dirname, "../../documents_pdf");
+        const filePath = path.join(datasetPath, filename);
+        
+        console.log("📂 Serving dataset PDF:", filePath);
+        console.log("📂 File exists:", fs.existsSync(filePath));
+        
+        if (!fs.existsSync(filePath)) {
+            return res.status(404).json({
+                success: false,
+                message: "Fichier introuvable",
+            });
+        }
+
+        res.sendFile(filePath);
+    } catch (err) {
+        console.error("❌ Erreur serveDatasetPDF:", err);
+        res.status(500).json({
+            success: false,
+            message: err.message,
+        });
+    }
+};
+
+exports.indexDatasetDocument = async (req, res) => {
+    try {
+        const { filename } = req.params;
+        const datasetPath = path.join(__dirname, "../../documents_pdf");
+        const filePath = path.join(datasetPath, filename);
+        
+        console.log("📂 Indexing dataset document:", filePath);
+        console.log("📂 File exists:", fs.existsSync(filePath));
+        
+        if (!fs.existsSync(filePath)) {
+            return res.status(404).json({
+                success: false,
+                message: "Fichier introuvable",
+            });
+        }
+
+        // Check if document already exists in database
+        const existingDoc = await Document.findByOriginalNameAndUser(filename, req.user.id);
+        if (existingDoc) {
+            return res.json({
+                success: true,
+                document: existingDoc,
+                message: "Document déjà indexé"
+            });
+        }
+
+        // Create a new document entry in the database for the dataset file
+        const stats = fs.statSync(filePath);
+        
+        const newDocument = await Document.create({
+            user_id: req.user.id,
+            filename: filename,
+            original_name: filename,
+            file_size: stats.size,
+            mime_type: 'application/pdf',
+            status: 'INDEXING'
+        });
+
+        // Trigger indexing process
+        const { spawn } = require('child_process');
+        const pythonProcess = spawn('python', [
+            path.join(__dirname, '../../../python-ai/index_document.py'),
+            newDocument.id,
+            filePath,
+            'application/pdf'
+        ]);
+
+        pythonProcess.on('error', (err) => {
+            console.error("❌ Erreur processus Python:", err);
+        });
+
+        pythonProcess.stdout.on('data', (data) => {
+            console.log("📝 Python output:", data.toString());
+        });
+
+        pythonProcess.stderr.on('data', (data) => {
+            console.error("❌ Python error:", data.toString());
+        });
+
+        res.json({
+            success: true,
+            document: newDocument,
+            message: "Document en cours d'indexation"
+        });
+    } catch (err) {
+        console.error("❌ Erreur indexDatasetDocument:", err);
+        res.status(500).json({
+            success: false,
+            message: err.message,
+        });
+    }
+};
+
+exports.deleteDatasetDocument = async (req, res) => {
+    try {
+        const { filename } = req.params;
+        const datasetPath = path.join(__dirname, "../../documents_pdf");
+        const filePath = path.join(datasetPath, filename);
+        
+        if (!fs.existsSync(filePath)) {
+            return res.status(404).json({
+                success: false,
+                message: "Fichier introuvable",
+            });
+        }
+
+        // Delete the file
+        fs.unlinkSync(filePath);
+
+        // Also delete from database if it exists
+        await Document.deleteByFilename(filename);
+
+        res.json({
+            success: true,
+            message: "Document supprimé avec succès"
+        });
+    } catch (err) {
+        console.error("❌ Erreur deleteDatasetDocument:", err);
         res.status(500).json({
             success: false,
             message: err.message,

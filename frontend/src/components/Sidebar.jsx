@@ -6,16 +6,17 @@ import {
   MessageCircle,
   FileText,
   LogOut,
-  Sparkles,
   ChevronRight,
+  History,
 } from "lucide-react";
+import appIcon from "../assets/icone_app.png";
 
 const navItems = [
   { name: "Dashboard", path: "/", icon: LayoutDashboard, description: "Vue d'ensemble" },
+  { name: "Liste des documents", path: "/documents", icon: FileText, description: "Vos documents" },
   { name: "Recherche", path: "/search", icon: Search, description: "Rechercher dans vos documents" },
-  { name: "Upload", path: "/upload", icon: Upload, description: "Ajouter des documents" },
-  { name: "Chat RAG", path: "/chatbot", icon: MessageCircle, description: "Assistant IA" },
-  { name: "Historique", path: "/documents", icon: FileText, description: "Vos documents" },
+  { name: "Chatbot", path: "/chatbot", icon: MessageCircle, description: "Assistant IA" },
+  { name: "Historique du chatbot", path: "/conversation-history", icon: History, description: "Historique des conversations" },
 ];
 
 export default function Sidebar() {
@@ -46,9 +47,7 @@ export default function Sidebar() {
       <div className="relative border-b border-white/5 px-6 py-6">
         <Link to="/" className="block">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 shadow-xl shadow-indigo-500/40">
-              <Sparkles className="h-6 w-6" />
-            </div>
+            <img src={appIcon} alt="Semantic AI" className="h-12 w-12 rounded-2xl shadow-xl shadow-indigo-500/40" />
             <div>
               <h1 className="text-lg font-bold tracking-tight">Semantic AI</h1>
               <p className="text-[11px] font-medium uppercase tracking-wider text-indigo-400">

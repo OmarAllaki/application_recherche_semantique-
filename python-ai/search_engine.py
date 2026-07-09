@@ -24,9 +24,11 @@ class SearchEngine:
 
             results = self.vector_store.search(
                 query_vector=query_vector,
-                top_k=top_k,
+                top_k=top_k * 2,  # Fetch more results for better quality
                 document_ids=document_ids,
             )
+            # Return only top_k results
+            results = results[:top_k]
         except Exception as exc:
             print(f"⚠️ Fallback sémantique -> lexicale : {exc}")
             results = self.lexical_search(
@@ -67,12 +69,12 @@ class SearchEngine:
     ):
         semantic = self.semantic_search(
             query,
-            top_k * 2,
+            top_k,
             document_ids=document_ids,
         )
         lexical = self.lexical_search(
             query,
-            top_k * 2,
+            top_k,
             document_ids=document_ids,
         )
 

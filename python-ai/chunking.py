@@ -2,8 +2,8 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 import hashlib
 
 # ✅ Configuration ultra-rapide pour les gros documents
-CHUNK_SIZE = 4000          # Chunks plus grands = beaucoup moins d'appels à Ollama
-CHUNK_OVERLAP = 400        # Chevauchement pour la cohérence
+CHUNK_SIZE = 8000          # Chunks plus grands = beaucoup moins d'appels à Ollama
+CHUNK_OVERLAP = 800        # Chevauchement pour la cohérence
 
 
 class ChunkingEngine:

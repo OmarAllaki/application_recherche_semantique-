@@ -120,10 +120,15 @@ def generate_answer(question: str, context: str) -> str:
     if not context.strip():
         return "Je n'ai trouvé aucun contexte pertinent dans vos documents."
 
+    # Truncate context if too long to avoid timeout
+    max_context_length = 8000
+    if len(context) > max_context_length:
+        context = context[:max_context_length] + "..."
+
     prompt = f"""Tu es un assistant IA spécialisé dans la recherche documentaire.
-Réponds uniquement en te basant sur le contexte fourni.
+Réponds uniquement en te basant sur le contexte fourni ci-dessous.
 Si la réponse n'est pas dans le contexte, dis-le clairement en français.
-Réponds de façon concise, structurée et utile.
+Réponds de façon concise, structurée et utile. Utilise des puces si nécessaire.
 
 CONTEXTE:
 {context}
@@ -141,12 +146,13 @@ Réponse:"""
                 "prompt": prompt,
                 "stream": False,
                 "options": {
-                    "temperature": 0.3,
+                    "temperature": 0.2,
                     "top_p": 0.9,
-                    "num_predict": 500
+                    "num_predict": 400,
+                    "num_ctx": 4096
                 }
             },
-            timeout=120,
+            timeout=60,
         )
         response.raise_for_status()
         answer = response.json().get("response", "").strip()

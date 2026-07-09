@@ -148,8 +148,13 @@ def process_document(document_id: int, file_path: str, mime_type: str):
         texts = [c["content"] for c in valid_chunks]
         
         try:
-            embeddings = embedding_engine.embed_batch(texts, batch_size=50)
-            print(f"✅ Embeddings générés: {len([e for e in embeddings if e is not None])}")
+            embeddings = embedding_engine.embed_batch(texts, batch_size=100)
+            successful_embeddings = len([e for e in embeddings if e is not None])
+            print(f"✅ Embeddings générés: {successful_embeddings}/{len(embeddings)}")
+            
+            if successful_embeddings == 0:
+                print("⚠️ Aucun embedding généré, insertion sans embeddings")
+                embeddings = [None] * len(valid_chunks)
         except Exception as e:
             print(f"⚠️ Erreur génération embeddings: {e}, insertion sans embeddings")
             embeddings = [None] * len(valid_chunks)
