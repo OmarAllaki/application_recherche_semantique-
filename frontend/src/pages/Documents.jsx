@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   FileText,
   Loader2,
@@ -10,11 +10,16 @@ import {
   Eye,
   Upload,
   Plus,
+  Search,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import api from "../api/axiosConfig";
 import Toast from "../components/Toast";
 import DocumentViewer from "../components/DocumentViewer";
+
+const PAGE_SIZE = 25;
 
 const statusMeta = {
   READY: {
@@ -22,7 +27,7 @@ const statusMeta = {
     className: "bg-emerald-50 text-emerald-700 border-emerald-200",
   },
   INDEXING: {
-    label: "Indexation",
+    label: "Indexation...",
     className: "bg-amber-50 text-amber-700 border-amber-200",
   },
   ERROR: {
@@ -48,7 +53,11 @@ function formatDate(value) {
 
 export default function Documents() {
   const [documents, setDocuments] = useState([]);
+  const [docSearch, setDocSearch] = useState("");
   const [datasetDocuments, setDatasetDocuments] = useState([]);
+  const [datasetTotal, setDatasetTotal] = useState(0);
+  const [datasetQuery, setDatasetQuery] = useState("");
+  const [datasetPage, setDatasetPage] = useState(0);
   const [busyId, setBusyId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
@@ -56,22 +65,69 @@ export default function Documents() {
   const [editingId, setEditingId] = useState(null);
   const [draftName, setDraftName] = useState("");
 
+  const fetchDataset = useCallback(async (page = 0, q = "") => {
+    const res = await api.get("/documents/dataset", {
+      params: { limit: PAGE_SIZE, offset: page * PAGE_SIZE, q: q || undefined },
+    });
+    setDatasetDocuments(res.data || []);
+    const totalHeader = parseInt(res.headers?.["x-total-count"], 10);
+    setDatasetTotal(Number.isFinite(totalHeader) ? totalHeader : (res.data || []).length);
+  }, []);
+
+  const loadAll = useCallback(
+    async (page = datasetPage, q = datasetQuery) => {
+      try {
+        const [docsRes] = await Promise.all([
+          api.get("/documents"),
+          fetchDataset(page, q),
+        ]);
+        setDocuments(docsRes.data || []);
+      } catch (err) {
+        console.error("Error fetching documents:", err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [datasetPage, datasetQuery, fetchDataset]
+  );
+
   const fetchDocuments = async () => {
-    try {
-      const [docsRes, datasetRes] = await Promise.all([
-        api.get("/documents"),
-        api.get("/documents/dataset"),
-      ]);
-      setDocuments(docsRes.data || []);
-      setDatasetDocuments(datasetRes.data || []);
-    } catch (err) {
-      console.error("Error fetching documents:", err);
-      setDocuments([]);
-      setDatasetDocuments([]);
-    } finally {
-      setLoading(false);
-    }
+    setLoading(true);
+    await loadAll();
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [docsRes, dsRes] = await Promise.all([
+          api.get("/documents"),
+          api.get("/documents/dataset", {
+            params: {
+              limit: PAGE_SIZE,
+              offset: datasetPage * PAGE_SIZE,
+              q: datasetQuery || undefined,
+            },
+          }),
+        ]);
+        if (!cancelled) {
+          setDocuments(docsRes.data || []);
+          setDatasetDocuments(dsRes.data || []);
+          const totalHeader = parseInt(dsRes.headers?.["x-total-count"], 10);
+          setDatasetTotal(
+            Number.isFinite(totalHeader) ? totalHeader : (dsRes.data || []).length
+          );
+        }
+      } catch (err) {
+        console.error("Error fetching documents:", err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [datasetPage, datasetQuery]);
 
   // Rafraîchit automatiquement les statuts tant qu'une indexation est en cours
   const hasIndexing = documents.some((doc) => doc.status === "INDEXING");
@@ -82,38 +138,11 @@ export default function Documents() {
         const res = await api.get("/documents");
         setDocuments(res.data || []);
       } catch {
-        /* ignore : nouvelle tentative au prochain tick */
+        /* ignore */
       }
     }, 3000);
     return () => clearInterval(timer);
   }, [hasIndexing]);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const [docsRes, datasetRes] = await Promise.all([
-          api.get("/documents"),
-          api.get("/documents/dataset"),
-        ]);
-        if (!cancelled) {
-          setDocuments(docsRes.data || []);
-          setDatasetDocuments(datasetRes.data || []);
-        }
-      } catch (err) {
-        console.error("Error fetching documents:", err);
-        if (!cancelled) {
-          setDocuments([]);
-          setDatasetDocuments([]);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const startEdit = (doc) => {
     setEditingId(doc.id);
@@ -146,17 +175,17 @@ export default function Documents() {
   };
 
   const reindexDocument = async (doc) => {
-    setBusyId(doc.id);
+    const key = doc.is_dataset ? doc.filename : doc.id;
+    setBusyId(key);
     try {
       if (doc.is_dataset) {
-        // For dataset documents, use filename instead of id
         await api.post(
           `/documents/dataset/${encodeURIComponent(doc.filename)}/index?force=true`,
           null,
           { timeout: 15 * 60 * 1000 }
         );
         await fetchDocuments();
-        setToast({ type: "success", message: "Document indexé avec succès." });
+        setToast({ type: "success", message: "Document du dataset indexé avec succès." });
       } else {
         const res = await api.post(`/documents/${doc.id}/reindex`);
         setDocuments((prev) =>
@@ -176,10 +205,10 @@ export default function Documents() {
 
   const deleteDocument = async (doc) => {
     if (!confirm("Êtes-vous sûr de vouloir supprimer ce document ?")) return;
-    setBusyId(doc.id);
+    const key = doc.is_dataset ? doc.filename : doc.id;
+    setBusyId(key);
     try {
       if (doc.is_dataset) {
-        // For dataset documents, use filename instead of id
         await api.delete(`/documents/dataset/${encodeURIComponent(doc.filename)}`);
       } else {
         await api.delete(`/documents/${doc.id}`);
@@ -197,41 +226,33 @@ export default function Documents() {
     }
   };
 
-  const handleViewDocument = (doc) => {
-    setSelectedDocument(doc);
-  };
-
-  const handleCloseViewer = () => {
-    setSelectedDocument(null);
-  };
-
   const handleViewPDF = async (doc) => {
     try {
-      let response;
-      if (doc.is_dataset) {
-        // For dataset documents, serve directly from backend using filename
-        response = await api.get(`/documents/dataset/${encodeURIComponent(doc.filename)}/pdf`, {
-          responseType: 'blob',
-        });
-      } else {
-        // For database documents
-        response = await api.get(`/documents/${doc.id}/pdf`, {
-          responseType: 'blob',
-        });
-      }
+      const urlPath = doc.is_dataset
+        ? `/documents/dataset/${encodeURIComponent(doc.filename)}/pdf`
+        : `/documents/${doc.id}/pdf`;
+      const response = await api.get(urlPath, { responseType: "blob" });
       const url = window.URL.createObjectURL(
-        new Blob([response.data], { type: response.headers?.["content-type"] || "application/pdf" })
+        new Blob([response.data], {
+          type: response.headers?.["content-type"] || "application/pdf",
+        })
       );
       window.open(url, "_blank");
       setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
-    } catch (err) {
-      console.error("Error viewing PDF:", err);
-      setToast({
-        type: "error",
-        message: "Impossible d'ouvrir le PDF",
-      });
+    } catch {
+      setToast({ type: "error", message: "Impossible d'ouvrir le PDF" });
     }
   };
+
+  const filteredDocs = docSearch.trim()
+    ? documents.filter((d) =>
+        (d.original_name || d.filename || "")
+          .toLowerCase()
+          .includes(docSearch.trim().toLowerCase())
+      )
+    : documents;
+
+  const totalDatasetPages = Math.max(1, Math.ceil(datasetTotal / PAGE_SIZE));
 
   const renderDocumentRow = (doc, isDataset = false) => {
     const status = statusMeta[doc.status] || statusMeta.INDEXING;
@@ -281,7 +302,8 @@ export default function Documents() {
                     {doc.original_name || doc.filename}
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
-                    {isDataset ? "Dataset" : `ID #${doc.id}`} · {doc.mime_type || "type inconnu"}
+                    {isDataset ? "Corpus Dataset" : `ID #${doc.id}`} ·{" "}
+                    {doc.mime_type || "type inconnu"}
                   </p>
                 </>
               )}
@@ -290,12 +312,16 @@ export default function Documents() {
         </td>
         <td className="px-5 py-4 align-top">
           <span
-            className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${status.className}`}
+            className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${
+              isDataset && doc.indexed_status !== "READY"
+                ? "bg-slate-100 text-slate-600 border-slate-200"
+                : status.className
+            }`}
           >
             {isDataset
               ? doc.indexed_status === "READY"
                 ? "Dataset · indexé"
-                : "Dataset"
+                : "Disponible"
               : status.label}
           </span>
         </td>
@@ -323,7 +349,7 @@ export default function Documents() {
               className="icon-btn"
               onClick={() => reindexDocument(doc)}
               disabled={isBusy}
-              title="Réindexer"
+              title={isDataset ? "Indexer dans pgvector" : "Réindexer"}
             >
               {isBusy ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -334,9 +360,9 @@ export default function Documents() {
             <button
               type="button"
               className="icon-btn"
-              onClick={() => handleViewDocument(doc)}
+              onClick={() => setSelectedDocument(doc)}
               disabled={isBusy}
-              title="Voir les chunks"
+              title="Voir les passages (chunks)"
             >
               <Eye className="h-4 w-4" />
             </button>
@@ -345,7 +371,7 @@ export default function Documents() {
               className="icon-btn"
               onClick={() => handleViewPDF(doc)}
               disabled={isBusy}
-              title="Voir le PDF"
+              title="Ouvrir le PDF"
             >
               <FileText className="h-4 w-4" />
             </button>
@@ -367,11 +393,13 @@ export default function Documents() {
   return (
     <div className="space-y-6 animate-fade-in-up">
       {/* Header */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Documents</h2>
+          <h2 className="text-lg font-semibold text-slate-900">
+            Bibliothèque documentaire
+          </h2>
           <p className="mt-1 text-sm text-slate-500">
-            Gestion de vos documents indexés et du dataset
+            Gérez vos documents vectorisés dans PostgreSQL et explorez le corpus PDF
           </p>
         </div>
         <div className="flex gap-3">
@@ -393,32 +421,49 @@ export default function Documents() {
 
       {/* Database Documents */}
       <div className="glass-card overflow-hidden !p-0">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <div>
             <h3 className="text-base font-semibold text-slate-900">
-              Documents de la base de données
+              Documents indexés en base ({documents.length})
             </h3>
             <p className="text-sm text-slate-500">
-              Documents que vous avez ajoutés et indexés
+              Fichiers découpés en passages et indexés dans pgvector (HNSW)
             </p>
           </div>
+          {documents.length > 0 && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                value={docSearch}
+                onChange={(e) => setDocSearch(e.target.value)}
+                placeholder="Filtrer mes documents..."
+                className="input-field h-10 w-60 pl-9 text-xs"
+              />
+            </div>
+          )}
         </div>
 
-        {documents.length === 0 && !loading ? (
+        {filteredDocs.length === 0 && !loading ? (
           <div className="p-12 text-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 mx-auto mb-4">
               <FileText className="h-7 w-7" />
             </div>
             <p className="text-base font-semibold text-slate-900 mb-2">
-              Aucun document dans la base
+              {documents.length === 0
+                ? "Aucun document dans la base"
+                : "Aucun document ne correspond au filtre"}
             </p>
-            <p className="text-sm text-slate-500 mb-4">
-              Uploadez un fichier pour commencer
-            </p>
-            <Link to="/upload" className="btn-primary inline-flex items-center gap-2">
-              <Plus className="h-4 w-4" />
-              Uploader un document
-            </Link>
+            {documents.length === 0 && (
+              <>
+                <p className="text-sm text-slate-500 mb-4">
+                  Uploadez un fichier PDF, DOCX ou TXT pour démarrer
+                </p>
+                <Link to="/upload" className="btn-primary inline-flex items-center gap-2">
+                  <Plus className="h-4 w-4" />
+                  Uploader un document
+                </Link>
+              </>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -433,7 +478,7 @@ export default function Documents() {
                 </tr>
               </thead>
               <tbody>
-                {documents.map((doc) => renderDocumentRow(doc, false))}
+                {filteredDocs.map((doc) => renderDocumentRow(doc, false))}
               </tbody>
             </table>
           </div>
@@ -442,17 +487,28 @@ export default function Documents() {
 
       {/* Dataset Documents */}
       <div className="glass-card overflow-hidden !p-0">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <div>
             <h3 className="text-base font-semibold text-slate-900">
-              Documents du dataset (documents_pdf)
+              Corpus Dataset (`documents_pdf`) — {datasetTotal} PDF
             </h3>
             <p className="text-sm text-slate-500">
-              {datasetDocuments.length > 0 
-                ? `${datasetDocuments.length} documents disponibles (affichage limité à 100)`
-                : "Documents du dossier dataset disponibles pour l'indexation"
-              }
+              Cliquez sur l&apos;icône de synchronisation d&apos;une ligne pour l&apos;indexer dans votre espace
             </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                value={datasetQuery}
+                onChange={(e) => {
+                  setDatasetQuery(e.target.value);
+                  setDatasetPage(0);
+                }}
+                placeholder="Rechercher un PDF (ex: doc12)..."
+                className="input-field h-10 w-60 pl-9 text-xs"
+              />
+            </div>
           </div>
         </div>
 
@@ -462,29 +518,61 @@ export default function Documents() {
               <FileText className="h-7 w-7" />
             </div>
             <p className="text-base font-semibold text-slate-900 mb-2">
-              Aucun document dans le dataset
+              Aucun fichier PDF trouvé
             </p>
             <p className="text-sm text-slate-500">
-              Ajoutez des fichiers PDF dans le dossier documents_pdf
+              Placez des fichiers PDF dans le dossier documents_pdf/
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left">
-              <thead className="bg-slate-50/90 text-xs uppercase tracking-wide text-slate-500">
-                <tr>
-                  <th className="px-5 py-3 font-semibold">Document</th>
-                  <th className="px-5 py-3 font-semibold">Statut</th>
-                  <th className="px-5 py-3 font-semibold">Taille</th>
-                  <th className="px-5 py-3 font-semibold">Mis à jour</th>
-                  <th className="px-5 py-3 font-semibold text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {datasetDocuments.map((doc) => renderDocumentRow(doc, true))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[820px] text-left">
+                <thead className="bg-slate-50/90 text-xs uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-5 py-3 font-semibold">Document</th>
+                    <th className="px-5 py-3 font-semibold">Statut</th>
+                    <th className="px-5 py-3 font-semibold">Taille</th>
+                    <th className="px-5 py-3 font-semibold">Mis à jour</th>
+                    <th className="px-5 py-3 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {datasetDocuments.map((doc) => renderDocumentRow(doc, true))}
+                </tbody>
+              </table>
+            </div>
+
+            {datasetTotal > PAGE_SIZE && (
+              <div className="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+                <span>
+                  Page {datasetPage + 1} sur {totalDatasetPages} ({datasetTotal} fichiers)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={datasetPage === 0}
+                    onClick={() => setDatasetPage((p) => Math.max(0, p - 1))}
+                    className="icon-btn h-8 w-8"
+                    title="Page précédente"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={datasetPage + 1 >= totalDatasetPages}
+                    onClick={() =>
+                      setDatasetPage((p) => Math.min(totalDatasetPages - 1, p + 1))
+                    }
+                    className="icon-btn h-8 w-8"
+                    title="Page suivante"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -501,7 +589,7 @@ export default function Documents() {
           document={selectedDocument}
           query=""
           mode="normal"
-          onClose={handleCloseViewer}
+          onClose={() => setSelectedDocument(null)}
           showChunksOnly={true}
         />
       )}

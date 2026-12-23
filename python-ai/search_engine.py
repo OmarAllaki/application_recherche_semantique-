@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 import config
 from database import get_document_names_with_meta
 from highlighter import build_snippet, extract_terms, highlight_html
-from rag_engine import generate_many
+from rag_engine import generate_answer
 
 logger = logging.getLogger("python-ai.search")
 
@@ -171,16 +171,11 @@ class SearchEngine:
         terms = extract_terms(question)
         grouped = self._group_by_document(results)
         names, meta = get_document_names_with_meta(list(grouped.keys()))
-        top_docs = list(grouped.items())[:3]
+        top_docs = list(grouped.items())[:2]
 
-        # Réponse globale + réponses par document générées EN PARALLÈLE
-        global_ctx = "\n\n---\n\n".join(_content(r) for r in results[:8])
-        jobs = [(question, global_ctx)] + [
-            (question, "\n\n".join(_content(c) for c in chunks[:3]))
-            for _, chunks in top_docs
-        ]
-        answers = generate_many(jobs)
-        answer, doc_answers = answers[0], answers[1:]
+        # Un seul appel LLM global ultra-rapide + meilleur extrait par document
+        global_ctx = "\n\n---\n\n".join(_content(r) for r in results[:6])
+        answer = generate_answer(question, global_ctx)
 
         sources = [
             {
@@ -195,16 +190,17 @@ class SearchEngine:
         ]
 
         document_answers = []
-        for (doc_id, chunks), doc_answer in zip(top_docs, doc_answers):
+        for doc_id, chunks in top_docs:
             doc_meta = meta.get(doc_id, {})
+            best_snippet = build_snippet(_content(chunks[0]), question, max_length=320)
             document_answers.append({
                 "document_id": doc_id,
                 "document_title": names.get(doc_id) or f"Document #{doc_id}",
                 "document_filename": doc_meta.get("filename"),
                 "is_dataset": bool(doc_meta.get("is_dataset")),
                 "passage_count": len(chunks),
-                "answer": doc_answer,
-                "answer_html": highlight_html(doc_answer, terms),
+                "answer": best_snippet["snippet"],
+                "answer_html": best_snippet["snippet_html"],
             })
 
         payload = {
@@ -272,21 +268,26 @@ class SearchEngine:
             grouped,
             key=lambda d: max(c.get("score", 0) for c in grouped[d]),
             reverse=True,
-        )[:5]
+        )[:3]
 
         top_chunks = {}
         for doc_id in top_ids:
             chunks = sorted(grouped[doc_id], key=lambda c: c.get("score", 0), reverse=True)
             top_chunks[doc_id] = chunks[:4]
 
-        answers = generate_many([
-            (query, "\n\n".join(_content(c) for c in top_chunks[d])) for d in top_ids
-        ])
         terms = extract_terms(query)
-
         out = []
-        for doc_id, answer in zip(top_ids, answers):
+        for idx, doc_id in enumerate(top_ids):
             doc_meta = meta.get(doc_id, {})
+            chunks_for_doc = top_chunks[doc_id]
+            if idx == 0:
+                ctx = "\n\n".join(_content(c) for c in chunks_for_doc[:3])
+                answer = generate_answer(query, ctx)
+                answer_html = highlight_html(answer, terms) if answer else ""
+            else:
+                best = build_snippet(_content(chunks_for_doc[0]), query, max_length=320)
+                answer = best["snippet"]
+                answer_html = best["snippet_html"]
             out.append({
                 "document_id": doc_id,
                 "document_title": names.get(doc_id) or f"Document #{doc_id}",
@@ -294,8 +295,8 @@ class SearchEngine:
                 "is_dataset": bool(doc_meta.get("is_dataset")),
                 "passage_count": len(grouped[doc_id]),
                 "answer": answer,
-                "answer_html": highlight_html(answer, terms) if answer else "",
-                "passages": [self._format_passage(query, c) for c in top_chunks[doc_id]],
+                "answer_html": answer_html,
+                "passages": [self._format_passage(query, c) for c in chunks_for_doc],
             })
         return out
 

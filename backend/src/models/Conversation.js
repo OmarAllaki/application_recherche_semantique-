@@ -29,6 +29,22 @@ class Conversation {
         );
         return rows[0]?.total ?? 0;
     }
+
+    static async removeByIdForUser(id, userId) {
+        const { rows } = await pool.query(
+            "DELETE FROM conversations WHERE id = $1 AND user_id = $2 RETURNING id",
+            [id, userId]
+        );
+        return rows[0];
+    }
+
+    static async clearForUser(userId) {
+        const { rowCount } = await pool.query(
+            "DELETE FROM conversations WHERE user_id = $1",
+            [userId]
+        );
+        return rowCount;
+    }
 }
 
 module.exports = Conversation;

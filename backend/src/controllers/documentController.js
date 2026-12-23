@@ -120,13 +120,78 @@ exports.upload = asyncHandler(async (req, res) => {
 });
 
 exports.getDashboardStats = asyncHandler(async (req, res) => {
-    const [documents, conversations] = await Promise.all([
-        Document.countByUser(req.user.id),
-        pool.query("SELECT COUNT(*)::int AS total FROM conversations WHERE user_id = $1", [
-            req.user.id,
-        ]),
+    const userId = req.user.id;
+    const [documents, convCount, chunkStats, byType, docsByMonth, convsByDay] = await Promise.all([
+        Document.countByUser(userId),
+        pool.query("SELECT COUNT(*)::int AS total FROM conversations WHERE user_id = $1", [userId]),
+        pool.query(
+            `SELECT
+                COUNT(c.id)::int AS total,
+                COUNT(c.embedding)::int AS embedded,
+                COALESCE((SELECT SUM(file_size)::bigint FROM documents WHERE user_id = $1), 0) AS total_bytes
+             FROM documents d
+             LEFT JOIN chunks c ON c.document_id = d.id
+             WHERE d.user_id = $1`,
+            [userId]
+        ),
+        pool.query(
+            `SELECT
+                COUNT(*) FILTER (WHERE mime_type ILIKE '%pdf%')::int AS pdf,
+                COUNT(*) FILTER (WHERE mime_type ILIKE '%word%' OR original_name ILIKE '%.docx')::int AS docx,
+                COUNT(*) FILTER (WHERE mime_type ILIKE '%text%' OR original_name ILIKE '%.txt')::int AS txt
+             FROM documents
+             WHERE user_id = $1`,
+            [userId]
+        ),
+        pool.query(
+            `SELECT
+                TO_CHAR(m.month, 'Mon') AS label,
+                COALESCE(COUNT(d.id), 0)::int AS count
+             FROM generate_series(
+                 date_trunc('month', CURRENT_DATE) - INTERVAL '5 months',
+                 date_trunc('month', CURRENT_DATE),
+                 INTERVAL '1 month'
+             ) AS m(month)
+             LEFT JOIN documents d
+               ON d.user_id = $1
+              AND date_trunc('month', d.created_at) = m.month
+             GROUP BY m.month
+             ORDER BY m.month ASC`,
+            [userId]
+        ),
+        pool.query(
+            `SELECT
+                TO_CHAR(g.day, 'DD/MM') AS label,
+                COALESCE(COUNT(c.id), 0)::int AS count
+             FROM generate_series(
+                 CURRENT_DATE - INTERVAL '6 days',
+                 CURRENT_DATE,
+                 INTERVAL '1 day'
+             ) AS g(day)
+             LEFT JOIN conversations c
+               ON c.user_id = $1
+              AND c.created_at::date = g.day::date
+             GROUP BY g.day
+             ORDER BY g.day ASC`,
+            [userId]
+        ),
     ]);
-    res.json({ documents, conversations: conversations.rows[0]?.total ?? 0 });
+
+    const chunkRow = chunkStats.rows[0] || { total: 0, embedded: 0, total_bytes: 0 };
+    res.json({
+        documents: {
+            ...documents,
+            total_bytes: Number(chunkRow.total_bytes || 0),
+        },
+        conversations: convCount.rows[0]?.total ?? 0,
+        chunks: {
+            total: chunkRow.total || 0,
+            embedded: chunkRow.embedded || 0,
+        },
+        by_type: byType.rows[0] || { pdf: 0, docx: 0, txt: 0 },
+        documents_by_month: docsByMonth.rows,
+        conversations_by_day: convsByDay.rows,
+    });
 });
 
 exports.getDocuments = asyncHandler(async (req, res) => {

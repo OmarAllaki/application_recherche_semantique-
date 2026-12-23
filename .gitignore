@@ -44,6 +44,7 @@ frontend/.vite/
 # ============================================
 uploads/
 backend/uploads/
+backend/documents_pdf/
 python-ai/uploads/
 temp/
 *.tmp

@@ -35,6 +35,12 @@ services:
     image: ollama/ollama:latest
     container_name: semantic_ollama
     restart: unless-stopped
+    gpus: all
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KEEP_ALIVE: "30m"
     ports:
       - "${OLLAMA_PORT:-11434}:11434"
     volumes:
@@ -60,8 +66,8 @@ services:
       - |
         echo "Pulling embedding model: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}..."
         ollama pull ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
-        echo "Pulling chat model: ${OLLAMA_CHAT_MODEL:-llama3}..."
-        ollama pull ${OLLAMA_CHAT_MODEL:-llama3}
+        echo "Pulling chat model: ${OLLAMA_CHAT_MODEL:-phi3}..."
+        ollama pull ${OLLAMA_CHAT_MODEL:-phi3}
         echo "Ollama models ready."
     restart: "no"
 
@@ -114,7 +120,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-semantic_search}
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
-      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3}
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-phi3}
       UPLOAD_DIR: /data/uploads
       DATASET_DIR: /data/documents_pdf
     ports:
