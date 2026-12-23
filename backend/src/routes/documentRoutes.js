@@ -1,82 +1,26 @@
 const router = require("express").Router();
-
-const upload = require("../middleware/upload");
-
 const auth = require("../middleware/auth");
-
+const upload = require("../middleware/upload");
 const controller = require("../controllers/documentController");
 
-router.post(
-    "/upload",
-    auth,
-    upload.single("document"),
-    controller.upload
-);
+router.use(auth);
 
-router.get(
-    "/stats",
-    auth,
-    controller.getDashboardStats
-);
+// Documents de l'utilisateur
+router.get("/", controller.getDocuments);
+router.get("/stats", controller.getDashboardStats);
+router.post("/upload", upload.single("document"), controller.upload);
 
-router.get(
-    "/",
-    auth,
-    controller.getDocuments
-);
+// Dataset (dossier documents_pdf) — déclaré avant les routes /:id
+router.get("/dataset", controller.getDatasetDocuments);
+router.get("/dataset/:filename/pdf", controller.serveDatasetPDF);
+router.post("/dataset/:filename/index", controller.indexDatasetDocument);
+router.delete("/dataset/:filename", controller.deleteDatasetDocument);
 
-router.patch(
-    "/:id",
-    auth,
-    controller.updateDocument
-);
-
-router.post(
-    "/:id/reindex",
-    auth,
-    controller.reindexDocument
-);
-
-router.delete(
-    "/:id",
-    auth,
-    controller.deleteDocument
-);
-
-router.get(
-    "/:id/content",
-    auth,
-    controller.getDocumentContent
-);
-
-router.get(
-    "/dataset",
-    auth,
-    controller.getDatasetDocuments
-);
-
-router.get(
-    "/dataset/:filename/pdf",
-    auth,
-    controller.serveDatasetPDF
-);
-
-router.post(
-    "/dataset/:filename/index",
-    auth,
-    controller.indexDatasetDocument
-);
-
-router.delete(
-    "/dataset/:filename",
-    auth,
-    controller.deleteDatasetDocument
-);
-
-router.get(
-    "/:id/pdf",
-    auth,
-    controller.servePDF
-);
+// Document par id
+router.patch("/:id", controller.updateDocument);
+router.delete("/:id", controller.deleteDocument);
+router.post("/:id/reindex", controller.reindexDocument);
+router.get("/:id/content", controller.getDocumentContent);
+router.get("/:id/pdf", controller.servePDF);
 
 module.exports = router;

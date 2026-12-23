@@ -4,7 +4,7 @@ import HighlightText from "./HighlightText";
 export default function DocumentAnswerCard({ docAnswer, onViewDocument, query }) {
   return (
     <div className="glass-card overflow-hidden !p-0">
-      <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-gradient-to-r from-indigo-50 to-violet-50 px-5 py-4">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-gradient-to-r from-indigo-50 to-violet-50 px-5 py-4 dark:from-indigo-950/40 dark:to-violet-950/40">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-indigo-600 shadow-sm">
             <FileText className="h-5 w-5" />

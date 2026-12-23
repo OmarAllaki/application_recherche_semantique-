@@ -1,104 +1,177 @@
+"""Accès PostgreSQL : pool de connexions thread-safe + helpers.
+
+Le schéma (tables, index HNSW, full-text) est géré par le backend Node.js
+(`backend/src/config/schema.sql`), source de vérité unique.
+"""
+import logging
 import os
-import psycopg2
-from dotenv import load_dotenv
-from pgvector.psycopg2 import register_vector
+import threading
+from contextlib import contextmanager
+from typing import Dict, Iterable, Optional, Tuple
 
-load_dotenv()
+from psycopg2.pool import ThreadedConnectionPool
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+import config
 
-def get_connection():
-    """Crée une nouvelle connexion à chaque appel pour éviter les problèmes de connexion fermée"""
+logger = logging.getLogger("python-ai.db")
+
+_pool: Optional[ThreadedConnectionPool] = None
+_pool_lock = threading.Lock()
+_registered: set = set()
+
+
+def _get_pool() -> ThreadedConnectionPool:
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                _pool = ThreadedConnectionPool(
+                    config.DB_POOL_MIN, config.DB_POOL_MAX, config.DATABASE_URL
+                )
+    return _pool
+
+
+def _register_vector(conn) -> None:
+    if id(conn) in _registered:
+        return
     try:
-        conn = psycopg2.connect(DATABASE_URL)
-        conn.autocommit = False  # Gestion manuelle des transactions
-        try:
-            register_vector(conn)
-        except Exception:
-            pass  # pgvector pas disponible
-        return conn
-    except Exception as e:
-        print(f"❌ Erreur connexion DB: {e}")
-        raise
+        from pgvector.psycopg2 import register_vector
 
-def init_db():
-    """Initialise la base de données avec toutes les tables nécessaires"""
-    conn = get_connection()
-    cur = conn.cursor()
-    
-    try:
-        # Extensions
-        try:
-            cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
-        except Exception as e:
-            print("⚠️ Extension vector non disponible")
-        
-        cur.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm;")
-        
-        # Table chunks
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS chunks (
-                id SERIAL PRIMARY KEY,
-                document_id INT,
-                content TEXT,
-                content_hash TEXT,
-                embedding VECTOR(768),
-                page_number INT,
-                section TEXT,
-                chunk_index INT
-            );
-        """)
-        
-        # Rendre la colonne embedding nullable si vector n'est pas disponible
-        try:
-            cur.execute("ALTER TABLE chunks ALTER COLUMN embedding DROP NOT NULL")
-        except Exception:
-            pass  # Déjà nullable ou pas applicable
-        
-        # Indexes
-        cur.execute("""
-            CREATE INDEX IF NOT EXISTS idx_chunks_document_id
-            ON chunks(document_id);
-        """)
-        
-        cur.execute("""
-            CREATE INDEX IF NOT EXISTS idx_chunks_content_trgm
-            ON chunks USING gin (content gin_trgm_ops);
-        """)
-        
+        register_vector(conn)
         conn.commit()
-        print("✅ Base de données initialisée")
-        
-    except Exception as e:
+    except Exception:  # pragma: no cover - pgvector indisponible
         conn.rollback()
-        print(f"❌ Erreur init DB: {e}")
+    _registered.add(id(conn))
+
+
+@contextmanager
+def get_conn():
+    """Emprunte une connexion du pool (commit auto si succès, rollback sinon)."""
+    pool = _get_pool()
+    conn = pool.getconn()
+    broken = False
+    try:
+        _register_vector(conn)
+        yield conn
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            broken = True
         raise
     finally:
-        cur.close()
-        conn.close()
+        if conn.closed:
+            broken = True
+        if broken:
+            _registered.discard(id(conn))
+        pool.putconn(conn, close=broken)
 
-def get_document_names(document_ids):
-    if not document_ids:
-        return {}
 
-    unique_ids = sorted({int(doc_id) for doc_id in document_ids if doc_id is not None})
-    if not unique_ids:
-        return {}
+@contextmanager
+def get_cursor():
+    with get_conn() as conn:
+        cur = conn.cursor()
+        try:
+            yield cur
+        finally:
+            cur.close()
 
-    conn = get_connection()
-    cur = conn.cursor()
-    try:
-        cur.execute(
-            """
-            SELECT id, COALESCE(NULLIF(original_name, ''), filename) AS name
-            FROM documents
-            WHERE id = ANY(%s)
-            """,
-            (unique_ids,)
+
+def close_pool() -> None:
+    global _pool
+    if _pool is not None:
+        _pool.closeall()
+        _pool = None
+        _registered.clear()
+
+
+def init_db() -> None:
+    """Vérifie la connexion et la présence du schéma."""
+    with get_cursor() as cur:
+        cur.execute("SELECT to_regclass('public.chunks') IS NOT NULL")
+        has_chunks = cur.fetchone()[0]
+    if has_chunks:
+        logger.info("PostgreSQL connecté (schéma présent)")
+    else:
+        logger.warning(
+            "Table 'chunks' absente : démarrez le backend Node.js pour créer le schéma."
         )
 
+
+def check_db() -> bool:
+    try:
+        with get_cursor() as cur:
+            cur.execute("SELECT 1")
+        return True
+    except Exception:
+        return False
+
+
+def _unique_ids(document_ids: Iterable) -> list:
+    return sorted({int(d) for d in (document_ids or []) if d is not None})
+
+
+def get_document_names_with_meta(document_ids) -> Tuple[Dict[int, str], Dict[int, dict]]:
+    """Retourne (names, meta) en une seule requête.
+
+    meta[id] = {filename, original_name, is_dataset}
+    """
+    ids = _unique_ids(document_ids)
+    if not ids:
+        return {}, {}
+
+    with get_cursor() as cur:
+        cur.execute(
+            "SELECT id, filename, original_name FROM documents WHERE id = ANY(%s)",
+            (ids,),
+        )
         rows = cur.fetchall()
-        return {row[0]: row[1] for row in rows}
-    finally:
-        cur.close()
-        conn.close()
+
+    names: Dict[int, str] = {}
+    meta: Dict[int, dict] = {}
+    for doc_id, filename, original_name in rows:
+        names[doc_id] = original_name or filename
+        is_dataset = bool(filename) and os.path.exists(
+            os.path.join(config.DATASET_DIR, os.path.basename(filename))
+        )
+        meta[doc_id] = {
+            "filename": filename,
+            "original_name": original_name,
+            "is_dataset": is_dataset,
+        }
+    return names, meta
+
+
+def get_document_names(document_ids) -> Dict[int, str]:
+    return get_document_names_with_meta(document_ids)[0]
+
+
+def set_document_status(document_id: int, status: str) -> None:
+    with get_cursor() as cur:
+        cur.execute(
+            "UPDATE documents SET status = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+            (status, document_id),
+        )
+
+
+def delete_chunks(document_id: int) -> int:
+    with get_cursor() as cur:
+        cur.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
+        return cur.rowcount
+
+
+def fetch_chunks(document_id: int) -> list:
+    with get_cursor() as cur:
+        cur.execute(
+            """
+            SELECT content, page_number, section, chunk_index
+            FROM chunks WHERE document_id = %s ORDER BY chunk_index ASC
+            """,
+            (document_id,),
+        )
+        rows = cur.fetchall()
+    return [
+        {"content": r[0], "page_number": r[1], "section": r[2], "chunk_index": r[3]}
+        for r in rows
+    ]

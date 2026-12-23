@@ -1,140 +1,78 @@
-const User = require("../models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const config = require("../config");
+const User = require("../models/User");
+const asyncHandler = require("../utils/asyncHandler");
 
-exports.register = async (req, res) => {
-    try {
-        const { name, email, password } = req.body;
+const BCRYPT_ROUNDS = 10;
 
-        if (!name || !email || !password) {
-            return res.status(400).json({
-                success: false,
-                message: "Tous les champs sont obligatoires"
-            });
-        }
+function signToken(user) {
+    return jwt.sign({ id: user.id, email: user.email }, config.jwtSecret, {
+        expiresIn: config.jwtExpiresIn,
+    });
+}
 
-        const exist = await User.findByEmail(email);
-        if (exist) {
-            return res.status(409).json({
-                success: false,
-                message: "Email déjà utilisé"
-            });
-        }
+const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email });
 
-        const hash = await bcrypt.hash(password, 10);
-        const user = await User.create(name, email, hash);
+exports.register = asyncHandler(async (req, res) => {
+    const { name, email, password } = req.body;
 
-        // Générer le token avec l'ID de l'utilisateur
-        const token = jwt.sign(
-            { 
-                id: user.id,          // ← clé "id" correcte
-                email: user.email 
-            },
-            process.env.JWT_SECRET,
-            { expiresIn: "7d" }
-        );
+    if (await User.findByEmail(email)) {
+        return res.status(409).json({ success: false, message: "Email déjà utilisé" });
+    }
 
-        res.status(201).json({
-            success: true,
-            token,
-            user: { id: user.id, name: user.name, email: user.email }
-        });
+    const hash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    const user = await User.create(name.trim(), email, hash);
 
-    } catch (err) {
-        res.status(500).json({
+    res.status(201).json({ success: true, token: signToken(user), user: publicUser(user) });
+});
+
+exports.login = asyncHandler(async (req, res) => {
+    const { email, password } = req.body;
+
+    const user = await User.findByEmail(email);
+    if (!user) {
+        return res.status(404).json({ success: false, message: "Utilisateur introuvable" });
+    }
+    if (!(await bcrypt.compare(password, user.password))) {
+        return res.status(401).json({ success: false, message: "Mot de passe incorrect" });
+    }
+
+    res.json({ success: true, token: signToken(user), user: publicUser(user) });
+});
+
+exports.me = asyncHandler(async (req, res) => {
+    const user = await User.findById(req.user.id);
+    if (!user) return res.status(404).json({ success: false, message: "Utilisateur introuvable" });
+    res.json({ success: true, user });
+});
+
+exports.getUsers = asyncHandler(async (req, res) => {
+    const users = await User.findAll();
+    res.json({ success: true, count: users.length, data: users });
+});
+
+exports.forgotPassword = asyncHandler(async (req, res) => {
+    const { email, password, confirmPassword } = req.body;
+
+    if (!email || !password || !confirmPassword) {
+        return res.status(400).json({ success: false, message: "Tous les champs sont obligatoires" });
+    }
+    if (password !== confirmPassword) {
+        return res.status(400).json({ success: false, message: "Les mots de passe ne correspondent pas" });
+    }
+    if (password.length < 6) {
+        return res.status(400).json({
             success: false,
-            message: err.message
+            message: "Le mot de passe doit contenir au moins 6 caractères",
         });
     }
-};
 
-exports.login = async (req, res) => {
-    try {
-        const { email, password } = req.body;
-
-        const user = await User.findByEmail(email);
-        if (!user) {
-            return res.status(404).json({
-                success: false,
-                message: "Utilisateur introuvable"
-            });
-        }
-
-        const ok = await bcrypt.compare(password, user.password);
-        if (!ok) {
-            return res.status(401).json({
-                success: false,
-                message: "Mot de passe incorrect"
-            });
-        }
-
-        const token = jwt.sign(
-            { 
-                id: user.id,          // ← clé "id" correcte
-                email: user.email 
-            },
-            process.env.JWT_SECRET,
-            { expiresIn: "7d" }
-        );
-
-        res.json({
-            success: true,
-            token,
-            user: { id: user.id, name: user.name, email: user.email }
-        });
-
-    } catch (err) {
-        res.status(500).json({
-            success: false,
-            message: err.message
-        });
+    const user = await User.findByEmail(String(email).trim());
+    if (!user) {
+        return res.status(404).json({ success: false, message: "Aucun compte trouvé avec cet email" });
     }
-};
 
-exports.forgotPassword = async (req, res) => {
-    try {
-        const { email, password, confirmPassword } = req.body;
-
-        if (!email || !password || !confirmPassword) {
-            return res.status(400).json({
-                success: false,
-                message: "Tous les champs sont obligatoires",
-            });
-        }
-
-        if (password !== confirmPassword) {
-            return res.status(400).json({
-                success: false,
-                message: "Les mots de passe ne correspondent pas",
-            });
-        }
-
-        if (password.length < 6) {
-            return res.status(400).json({
-                success: false,
-                message: "Le mot de passe doit contenir au moins 6 caractères",
-            });
-        }
-
-        const user = await User.findByEmail(email);
-        if (!user) {
-            return res.status(404).json({
-                success: false,
-                message: "Aucun compte trouvé avec cet email",
-            });
-        }
-
-        const hash = await bcrypt.hash(password, 10);
-        await User.updatePassword(email, hash);
-
-        res.json({
-            success: true,
-            message: "Mot de passe modifié avec succès",
-        });
-    } catch (err) {
-        res.status(500).json({
-            success: false,
-            message: err.message,
-        });
-    }
-};
+    await User.updatePassword(user.email, await bcrypt.hash(password, BCRYPT_ROUNDS));
+    res.json({ success: true, message: "Mot de passe modifié avec succès" });
+});

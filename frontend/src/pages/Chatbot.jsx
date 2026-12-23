@@ -174,7 +174,7 @@ export default function Chatbot() {
                         className="rounded-lg bg-white/80 px-3 py-2 text-xs text-slate-600"
                       >
                         <p className="font-semibold text-indigo-600">
-                          Document #{doc.document_id}
+                          {doc.document_title || `Document #${doc.document_id}`}
                         </p>
                         <HighlightText
                           html={doc.answer_html || doc.answer}

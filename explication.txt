@@ -1,0 +1,457 @@
+================================================================================
+EXPLICATION DU PROJET — SEMANTIC SEARCH AI (RAG)
+================================================================================
+
+Ce projet est une application de RECHERCHE SÉMANTIQUE et de RAG
+(Retrieval-Augmented Generation). En résumé : on upload des documents
+(PDF / DOCX / TXT), ils sont découpés en "chunks", transformés en vecteurs
+(embeddings) et stockés dans PostgreSQL + pgvector. L'utilisateur peut alors
+faire une recherche par mots-clés OU une recherche sémantique (par le sens),
+et discuter avec un assistant IA qui répond à partir du contenu des documents.
+
+Le projet est composé de 3 services indépendants + une base de données :
+  1. frontend  (React / Vite)        -> l'interface utilisateur
+  2. backend   (Node.js / Express)   -> l'API, l'auth, la gestion fichiers
+  3. python-ai (FastAPI)             -> le cerveau IA : embeddings + RAG
+  + PostgreSQL (pgvector) + Redis (cache, optionnel) + Ollama (LLM local)
+
+--------------------------------------------------------------------------------
+1. VUE D'ENSEMBLE DE L'ARCHITECTURE
+--------------------------------------------------------------------------------
+
+        Navigateur
+            │  (React, appels /api)
+            ▼
+   ┌──────────────────────┐
+   │   FRONTEND (Vite)    │
+   └──────────┬───────────┘
+             │  /api  (proxy Vite -> :5000)
+             ▼
+   ┌──────────────────────┐        HTTP REST        ┌──────────────────────┐
+   │   BACKEND (Express)  │ ───────────────────────▶ │   PYTHON-AI (FastAPI)│
+   │  auth, fichiers,     │                          │  embeddings, search,  │
+   │  orchestration       │ ◀─────────────────────── │  génération LLM       │
+   └──────────┬───────────┘        JSON              └──────────┬───────────┘
+             │                                                    │
+             ▼                                                    ▼
+   ┌──────────────────────┐                          ┌──────────────────────┐
+   │  PostgreSQL + pgvector│ ◀──── requêtes SQL ──────│  psycopg2 (même BDD)  │
+   └──────────────────────┘                          └──────────────────────┘
+             ▲
+             │ (index de recherche vectorielle : opérateur <=>)
+   ┌──────────────────────┐
+   │  Redis (cache option)│  (service/cache.js, non branché partout)
+   └──────────────────────┘
+
+FLUX PRINCIPAL (upload puis indexation)
+  1. Frontend envoie le fichier à  POST /api/documents/upload
+  2. Backend sauve le fichier dans ./uploads, crée une ligne `documents`
+     (status = INDEXING), puis appelle  POST /api/documents/process  du python-ai
+  3. python-ai lit le PDF/DOCX/TXT, le découpe (chunking), calcule les
+     embeddings via Ollama, et insère les chunks (avec vecteurs) dans `chunks`
+  4. Le statut du document passe à READY (ou ERROR)
+
+FLUX RECHERCHE / CHATBOT
+  - Recherche :  POST /api/search  -> python-ai  /api/search
+  - Chatbot   :  POST /api/ask     -> python-ai  /api/ask (retrieval + LLM)
+
+--------------------------------------------------------------------------------
+2. OUTILS & TECHNOLOGIES UTILISÉS
+--------------------------------------------------------------------------------
+
+FRONTEND
+  - React 19                 : bibliothèque UI
+  - Vite 8                    : bundler / serveur de dev (proxy /api -> :5000)
+  - Tailwind CSS v4           : styles utilitaires (+ thème sombre/clair ajouté)
+  - React Router 7            : routage (pages protégées / publiques)
+  - Chart.js + react-chartjs-2 : graphiques du dashboard
+  - lucide-react              : icônes
+  - axios                     : appel de l'API
+
+BACKEND
+  - Node.js + Express 5       : serveur HTTP / API REST
+  - PostgreSQL + pg (node)    : base de données relationnelle
+  - pgvector                  : extension de vecteurs (similarité cosinus <=>)
+  - pg_trgm                   : index trigramme (recherche texte floue)
+  - JWT (jsonwebtoken)        : authentification par token
+  - bcryptjs                  : hash des mots de passe
+  - multer                    : upload de fichiers (disque, 20 Mo max)
+  - helmet / cors / morgan    : sécurité, CORS, logs
+  - express-validator         : validation des entrées (middleware/validation.js)
+  - ioredis                   : client Redis (cache, optionnel)
+  - axios                     : pont vers le service python-ai
+  - winston                   : logs (configuré dans package.json, non vu ici)
+
+PYTHON-AI
+  - FastAPI + uvicorn         : serveur HTTP ASGI
+  - psycopg2 + pgvector        : écriture/lecture des chunks + vecteurs
+  - Ollama (HTTP API)          : embeddings (nomic-embed-text) + LLM (llama3.x)
+  - LangChain text-splitters   : découpage intelligent des documents
+  - PyMuPDF (fitz)             : lecture des PDF
+  - python-docx                : lecture des DOCX
+  - tiktoken                   : comptage de tokens
+  - pydantic                   : validation des requêtes
+
+INFRA
+  - Docker Compose             : postgres(pgvector) + backend + python-ai
+                                + ollama + frontend
+  - .env / .env.example        : configuration par variables d'environnement
+
+--------------------------------------------------------------------------------
+3. RACINE DU PROJET (dossiers & fichiers)
+--------------------------------------------------------------------------------
+
+README.md
+    Documentation générale (architecture, stack, installation Docker + manuelle,
+    scripts, endpoints API, thème).
+
+docker-compose.yml
+    Orchestration des 5 services : postgres (image pgvector/pgvector:pg16),
+    backend, python-ai, ollama, frontend. Chaque service expose un port
+    (5433, 5000, 8000, 11434, 5173).
+
+.gitignore
+    Exclut node_modules, dist, .venv, uploads déjà présents, etc.
+
+documents_pdf/
+    Dossier du "dataset" : fichiers PDF pré-existants qui peuvent être
+    indexés à la demande (bouton "indexer" côté frontend). Ces fichiers ne
+    passent pas par l'upload classique ; le backend les sert directement
+    depuis ce dossier (routes /dataset/...).
+
+uploads/
+    Fichiers uploadés par les utilisateurs (stockés par Multer avec un nom
+    horodaté). Le backend les sert ensuite pour l'aperçu PDF.
+
+--------------------------------------------------------------------------------
+4. FRONTEND  (/frontend)
+--------------------------------------------------------------------------------
+
+Fichiers de configuration
+  package.json
+      Dépendances et scripts (dev, build, preview, lint). Note : les paquets
+      "boostrap"/"bootstrap" ont été retirés (le projet utilise Tailwind).
+  vite.config.js
+      Plugin React + plugin Tailwind v4 + proxy /api -> http://localhost:5000.
+  index.html
+      Point d'entrée HTML ; charge les polices Google et le script anti-flash
+      de thème (lit le localStorage "theme" avant le rendu).
+  eslint (.eslintrc.cjs) + configs
+      Règles ESLint (react, react-hooks). Le lint passe à zéro erreur.
+  vite-dev.err / vite-dev.log
+      Logs de dev (artefacts, non critiques).
+
+public/
+  favicon.svg, icons.svg
+      Icônes du site (référencées par index.html et le README).
+
+src/
+  main.jsx
+      Monte <App/> dans #root, importe index.css.
+  index.css
+      Feuille de style globale : thème clair de base, classes personnalisées
+      (glass-card, input-field, stat-card, btn-primary/secondary, mesh-bg...),
+      animations, et LE BLOC ".dark" qui redéfinit toutes ces classes pour le
+      thème sombre (commuté depuis la barre du haut).
+  App.jsx
+      Déclare le routeur (BrowserRouter/Routes). Routes publiques
+      (/login, /register, /forgot-password) et routes protégées dans un
+      <DashboardLayout> derrière <ProtectedRoute>. Route catch-all -> NotFound.
+  .eslintrc.cjs
+      Configuration ESLint locale.
+
+  assets/
+      document.webp (illustration auth), hero.png (visuel), icone_app.png
+      (logo dans la sidebar).
+
+  api/axiosConfig.js
+      Instance axios avec baseURL "/api" et timeout 60s. Intercepteur qui
+      ajoute le Bearer token (localStorage) et qui, en cas de 401, déconnecte
+      et redirige vers /login.
+
+  utils/format.js
+      Petites fonctions utilitaires : truncate() et formatScore().
+
+  layouts/DashboardLayout.jsx
+      Coque de l'application une fois connecté : Sidebar + TopBar + zone de
+      contenu (fond "mesh-bg") + rendu des pages enfants.
+
+  components/
+    TopBar.jsx
+        Barre supérieure : titre de la page courante, pastille "Service RAG
+        connecté", et le BOUTON DE THÈME (soleil/lune) qui bascule la classe
+        .dark sur <html> et sauvegarde le choix.
+    Sidebar.jsx
+        Menu latéral sombre (logo, liens Dashboard/Recherche/Upload/Documents/
+        Chatbot/Historique) + carte profil + bouton déconnexion.
+    AuthLayout.jsx
+        Mise en page des pages de connexion/inscription : panneau dégradé avec
+        image à gauche, carte "glass" à droite.
+    ProtectedRoute.jsx
+        Renvoie vers /login si aucun token n'est présent.
+    StatCard.jsx
+        Petite carte de statistique (valeur + icône + couleur) pour le dashboard.
+    ResultCard.jsx
+        Une carte de résultat de recherche (titre, score, snippet surligné,
+        bouton "voir le document").
+    SearchBar.jsx
+        Barre de recherche avec bascule Recherche normale / sémantique et
+        explication du mode.
+    DocumentAnswerCard.jsx
+        Carte "réponse RAG par document" (réponse + passages sources).
+    DocumentViewer.jsx
+        Modale plein écran : aperçu PDF (iframe via blob URL + token) et onglet
+        "Extraits" (chunks) ; permet d'ouvrir le PDF dans un nouvel onglet.
+    HighlightText.jsx
+        Met en surbrillance les termes de la requête dans le HTML renvoyé
+        (balises <mark>), ou surligne via regex si une query est fournie.
+    Toast.jsx
+        Petit message temporaire (succès/erreur) en bas à droite.
+
+  pages/
+    Login.jsx, Register.jsx, ForgotPassword.jsx
+        Écrans d'authentification (utilisent AuthLayout + axiosConfig).
+    Dashboard.jsx
+        Tableau de bord : cartes stats (documents prêts/indexation/erreur,
+        conversations, stockage) + 3 graphiques Chart.js (statut, tendance,
+        conversations/jour) + liste des derniers documents.
+    Search.jsx
+        Page de recherche : SearchBar + résultats (mode normal = snippets,
+        mode sémantique = réponses par document + sources). Ouvre DocumentViewer.
+    Upload.jsx
+        Glisser-déposer de fichiers (PDF/DOCX/TXT) -> POST /upload, avec suivi
+        du statut d'indexation et liste des documents.
+    Documents.jsx
+        Bibliothèque : tableau des documents (statut, taille, date),
+        renommage inline, réindexation, suppression, et le panneau "dataset"
+        (fichiers de documents_pdf indexables).
+    Chatbot.jsx
+        Assistant RAG : sélection de documents ciblés, bulles de discussion,
+        réponses générées + sources + réponses par document.
+    ConversationHistory.jsx
+        Historique des questions/réponses du chatbot (depuis /conversations).
+    NotFound.jsx
+        Page 404 stylée (ajoutée lors de l'amélioration du projet).
+
+--------------------------------------------------------------------------------
+5. BACKEND  (/backend)
+--------------------------------------------------------------------------------
+
+server.js
+    Point d'entrée : charge dotenv, connecte la BDD (config/db), puis démarre
+    Express (src/app) sur PORT (5000).
+
+src/app.js
+    Application Express : CORS, helmet, morgan, JSON body parser, dossier
+    statique /uploads, route santé "/", et montage des routeurs :
+      /api/auth, /api/documents, /api/search, /api/ask, /api/conversations.
+    Termine par le errorHandler global.
+
+src/config/db.js
+    Crée le Pool pg depuis DATABASE_URL. initSchema() crée les extensions
+    (vector, pg_trgm) et les tables users / documents / conversations / chunks
+    (+ index). connectDB() teste la connexion et lance initSchema au démarrage.
+
+src/models/   (couche accès données, classes statiques)
+  User.js
+      Requêtes users : create, findByEmail, findById, updatePassword, delete.
+  Document.js
+      CRUD documents : create (status INDEXING), findAll (par user), countByUser
+      (stats prêt/indexing/erreur), findById, rename, updateStatus, remove,
+      recherche par nom/fichier (utile pour le dataset).
+  Chunk.js
+      Requêtes chunks : findByDocumentId, countByDocumentId, removeByDocumentId,
+      findByHash (anti-doublon), createMany (insert en lot).
+  Conversation.js
+      Historique : create, findAllByUser, countByUser.
+
+src/middleware/
+  auth.js
+      Vérifie le JWT (header Authorization OU ?token= pour les PDF/iframe),
+      attache req.user {id, email}, sinon 401.
+  upload.js
+      Multer (stockage disque dans uploads/, nom = Date.now()+ext, 20 Mo max,
+      types autorisés : pdf / txt / docx).
+  errorHandler.js
+      Middleware final : log l'erreur et renvoie un JSON {success:false,...}.
+  validation.js
+      Validateurs express-validator pour upload/search/ask (longueurs, entiers).
+      Note : défini mais non branché dans les routes actuelles.
+
+src/controllers/   (logique métier, appelés par les routes)
+  authController.js
+      register (hash bcrypt + JWT 7j), login (compare bcrypt + JWT),
+      forgotPassword (vérif email, hash, updatePassword).
+  documentController.js
+      upload (crée le doc, appelle python-ai /process), getDashboardStats,
+      getDocuments, updateDocument (rename), reindexDocument, deleteDocument,
+      getDocumentContent (récupère les chunks via python-ai, concatène le texte),
+      getDatasetDocuments (liste les PDF de documents_pdf/),
+      servePDF / serveDatasetPDF (envoie le fichier), indexDatasetDocument
+      (crée+indexe un PDF du dataset), deleteDatasetDocument.
+  searchController.js
+      semanticSearch : transmet la requête (normal/semantic) au python-ai.
+  askController.js
+      ask : appelle python-ai /ask, puis enregistre la conversation en BDD
+      (si utilisateur connecté).
+  chunkController.js
+      getChunksByDocumentId, getChunkById, countChunks, deleteChunksByDocumentId
+      (avec vérification de propriété du document).
+  conversationController.js
+      getConversations : historique de l'utilisateur.
+
+src/routes/   (déclaration des endpoints, applique auth + controllers)
+  authRoutes.js        POST /register, /login, /forgot-password
+  documentRoutes.js    POST /upload, GET /stats, GET /, PATCH /:id,
+                       POST /:id/reindex, DELETE /:id, GET /:id/content,
+                       GET /dataset, GET /dataset/:filename/pdf,
+                       POST /dataset/:filename/index, DELETE /dataset/:filename,
+                       GET /:id/pdf
+  searchRoutes.js      POST /  (recherche)
+  askRoutes.js         POST /  (chatbot)
+  chunkRoutes.js       toutes les routes protégées par auth :
+                       GET /document/:documentId, /count, GET /:id, DELETE ...
+  conversationRoutes.js GET /  (historique)
+
+src/services/
+  cache.js
+      Client Redis (ioredis) avec get/set/del tolérants aux pannes.
+      Note : présent mais non utilisé par les contrôleurs actuels.
+  pythonBridge.js
+      Autre tentative de pont vers python-ai (axios). Note : non utilisé
+      (les contrôleurs appellent directement axios vers PYTHON_API_URL).
+
+.env / .env.example
+    PORT, DATABASE_URL (postgres+pgvector), JWT_SECRET, PYTHON_API_URL.
+    .env.example documente les variables à copier.
+
+--------------------------------------------------------------------------------
+6. PYTHON-AI  (/python-ai)
+--------------------------------------------------------------------------------
+
+app.py
+    Serveur FastAPI (port 8000). Au démarrage (lifespan) : init_db() + test_ollama().
+    CORS ouverts. Endpoints :
+      GET  /api/health
+      POST /api/documents/process     -> process_document() (indexation)
+      POST /api/documents/reindex     -> process_document() (réindexation)
+      DELETE /api/documents/{id}      -> supprime les chunks du doc
+      GET  /api/documents/{id}/chunks -> renvoie les chunks du doc
+      POST /api/search                -> recherche (normal | semantic)
+      POST /api/ask                   -> CHATBOT RAG (retrieval + LLM + sources
+                                        + réponses par document)
+
+document_processor.py   (PIPELINE D'INDEXATION)
+    Lit le fichier selon le type (read_pdf via PyMuPDF, read_docx via python-docx,
+    read_txt), découpe via le chunker, nettoie le texte, calcule le hash, génère
+    les embeddings par lot (embed_batch), puis insère les chunks (avec vecteurs)
+    dans la table `chunks`. Gère les statuts du document (INDEXING -> READY/ERROR)
+    et fait un rollback propre en cas d'erreur.
+
+chunking.py   (ChunkingEngine)
+    Utilise RecursiveCharacterTextSplitter (LangChain) avec séparateurs
+    (\n\n, \n, ". ", " ", ""). Taille de chunk 8000 / chevauchement 800.
+    split_pdf / split_docx / split_txt produisent des dictionnaires
+    {content, content_hash, page_number, section, chunk_index, token_count}.
+
+embedding_engine.py   (EmbeddingEngine)
+    Appelle l'API Ollama /api/embeddings (modèle nomic-embed-text par défaut)
+    pour transformer un texte en vecteur. embed_batch() parallélise (ThreadPool)
+    par lots de 100. Gère timeouts/connexions Ollama en renvoyant None (le
+    chunk est inséré sans vecteur, donc non recherchable sémantiquement).
+
+vector_store.py   (VectorStore)
+    Requêtes SQL sur `chunks` :
+      - search() : recherche vectorielle cosine via l'opérateur pgvector
+        `embedding <=> %s` (1 - distance = score), filtrable par document_ids.
+      - lexical_search() : recherche texte avec ILIKE + trigrammes, score =
+        nombre de termes trouvés / total.
+
+search_engine.py   (SearchEngine)
+    Orchestre la recherche :
+      - semantic_search() : embed la query -> vector_store.search (fallback
+        lexical si les vecteurs manquent).
+      - lexical_search() : délègue au vector_store.lexical_search.
+      - hybrid_search() : combine sémantique (alpha=0.7) + lexical (0.3) par
+        hash de chunk, dédoublonne et trie.
+      - search() / search_normal() / search_semantic() : formatent la réponse
+        (snippets HTML surlignés, titres de documents, réponses par document).
+
+rag_engine.py   (RAGEngine + generate_answer)
+    generate_answer(question, context) : construit un prompt "réponds seulement
+    à partir du contexte", appelle Ollama /api/generate (modèle llama3.x,
+    température 0.1), et en cas d'échec utilise un repli extractif (_extractive_
+    fallback) qui renvoie le passage le plus pertinent. (La classe RAGEngine est
+    une structure alternative non utilisée par app.py, qui appelle directement
+    generate_answer.)
+
+highlighter.py
+    extract_terms() (mots de la query), build_snippet() (extrait la fenêtre
+    autour du terme trouvé), highlight_html() (entoure les termes de
+    <mark class="search-highlight">). Utilisé pour les snippets et réponses.
+
+database.py
+    get_connection() (nouvelle connexion psycopg2 + register_vector à chaque
+    appel), init_db() (crée la table chunks + index), get_document_names() et
+    get_document_names_with_meta() (résolvent nom/fichier/is_dataset d'un doc,
+    en détectant si le fichier existe physiquement dans documents_pdf/).
+
+models.py
+    Anciens modèles pydantic (SearchRequest/AskRequest/ProcessRequest) ; non
+    utilisés (app.py définit ses propres modèles Pydantic dans le fichier).
+
+uploads/
+    Dossier (généralement vide côté python-ai) prévu pour les fichiers.
+
+requirements.txt
+    fastapi, uvicorn, psycopg2-binary, pgvector, python-dotenv, requests,
+    numpy, pydantic, python-multipart, pymupdf, python-docx, tiktoken, ollama,
+    langchain, langchain-text-splitters.
+
+--------------------------------------------------------------------------------
+7. BASE DE DONNÉES (PostgreSQL + pgvector)
+--------------------------------------------------------------------------------
+
+Table users       : id, name, email (unique), password (hash bcrypt), created_at
+Table documents   : id, filename, original_name, file_size, mime_type,
+                    status (INDEXING/READY/ERROR), user_id (FK), created/updated
+Table conversations: id, user_id, question, answer, sources_count, created_at
+Table chunks      : id, document_id (FK), content, content_hash,
+                    embedding VECTOR(768) (nullable), page_number, section,
+                    chunk_index
+Index : idx_chunks_document_id, idx_chunks_content_trgm (gin trigramme),
+        idx_documents_user_created_at, idx_conversations_user_created_at.
+
+La recherche sémantique utilise l'opérateur de distance cosinus de pgvector :
+    ORDER BY embedding <=> %s::vector   (plus le score = 1 - distance est élevé,
+    plus c'est pertinent).
+
+--------------------------------------------------------------------------------
+8. NOTES / POINTS D'ATTENTION
+--------------------------------------------------------------------------------
+
+- Ollama est requis pour les embeddings et la génération (modèles
+  nomic-embed-text et llama3.x). Si Ollama est absent, l'indexation insère les
+  chunks SANS vecteur (recherche sémantique impossible, mais recherche
+  lexicale/keywords fonctionne).
+- Plusieurs fichiers backend ne sont PAS branchés dans le flux actuel :
+  services/cache.js (Redis), services/pythonBridge.js, middleware/validation.js,
+  python-ai/models.py, et la classe RAGEngine dans rag_engine.py. Ils sont des
+  modules utilitaires/alternatifs laissés en place.
+- Le frontend communique avec le backend via un proxy Vite (/api -> :5000) en
+  dev ; en prod il faut servir le build et rediriger /api vers le backend.
+- Le thème clair/sombre (ajouté lors de l'amélioration) est géré côté
+  frontend uniquement (classe .dark + index.css).
+
+--------------------------------------------------------------------------------
+9. RÉSUMÉ DES COMMANDES
+--------------------------------------------------------------------------------
+
+Docker (tout en une fois) :  docker compose up --build
+Backend                    :  npm install && npm run dev   (PORT 5000)
+Python-AI                 :  pip install -r requirements.txt && uvicorn app:app
+Frontend                   :  npm install && npm run dev   (PORT 5173)
+Lint frontend             :  npm run lint   (0 erreur)
+Build frontend            :  npm run build
+
+================================================================================

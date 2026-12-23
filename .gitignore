@@ -1,50 +1,50 @@
 # ============================================
-# Node.js
+# Dependencies
 # ============================================
 node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-package-lock.json
-yarn.lock
+**/node_modules/
+
+# ============================================
+# Environment & Secrets
+# ============================================
 .env
 .env.local
 .env.*.local
+backend/.env
+frontend/.env
+python-ai/.env
 
 # ============================================
 # Python
 # ============================================
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
 env/
 venv/
-ENV/
-env.bak/
-venv.bak/
+.venv/
+python-ai/venv/
+python-ai/.venv/
 .pytest_cache/
 .coverage
 htmlcov/
-*.log
 
 # ============================================
-# IDE / OS
+# Build & Cache
 # ============================================
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-.DS_Store
-Thumbs.db
-desktop.ini
+dist/
+frontend/dist/
+frontend/.vite/
 
 # ============================================
-# Uploads / Temp
+# Uploads / Dataset Binaries / Temp
 # ============================================
 uploads/
+backend/uploads/
+python-ai/uploads/
 temp/
 *.tmp
 *.temp
@@ -52,32 +52,24 @@ temp/
 *.docx
 
 # ============================================
-# Frontend
-# ============================================
-frontend/dist/
-frontend/.vite/
-frontend/node_modules/
-frontend/package-lock.json
-
-# ============================================
-# Backend
-# ============================================
-backend/node_modules/
-backend/package-lock.json
-backend/uploads/
-backend/.env
-
-# ============================================
-# Python AI
-# ============================================
-python-ai/venv/
-python-ai/__pycache__/
-python-ai/.env
-python-ai/uploads/
-python-ai/*.pyc
-
-# ============================================
 # Logs
 # ============================================
 logs/
 *.log
+*.err
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ============================================
+# IDE / OS
+# ============================================
+.vscode/
+.idea/
+.continue/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

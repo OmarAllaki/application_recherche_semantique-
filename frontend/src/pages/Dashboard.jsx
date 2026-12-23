@@ -2,11 +2,8 @@ import { useEffect, useState } from "react";
 import {
   FileText,
   MessageSquare,
-  RefreshCcw,
-  Upload,
   Clock,
 } from "lucide-react";
-import { Link } from "react-router-dom";
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -22,7 +19,6 @@ import {
 import { Bar, Doughnut, Line } from "react-chartjs-2";
 import api from "../api/axiosConfig";
 import StatCard from "../components/StatCard";
-import Toast from "../components/Toast";
 
 ChartJS.register(
   CategoryScale,
@@ -38,25 +34,27 @@ ChartJS.register(
 
 export default function Dashboard() {
   const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const user = JSON.parse(localStorage.getItem("user") || "{}");
-
-  const fetchDashboard = async () => {
-    try {
-      const statsRes = await api.get("/documents/stats");
-      setStats(statsRes.data);
-    } catch {
-      setStats({
-        documents: { total: 0, ready: 0, indexing: 0, error: 0 },
-        conversations: 0,
-      });
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [, setLoading] = useState(true);
 
   useEffect(() => {
-    fetchDashboard();
+    let cancelled = false;
+    (async () => {
+      try {
+        const statsRes = await api.get("/documents/stats");
+        if (!cancelled) setStats(statsRes.data);
+      } catch {
+        if (!cancelled)
+          setStats({
+            documents: { total: 0, ready: 0, indexing: 0, error: 0 },
+            conversations: 0,
+          });
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Chart data

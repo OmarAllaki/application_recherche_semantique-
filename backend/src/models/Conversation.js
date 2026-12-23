@@ -8,19 +8,17 @@ class Conversation {
              RETURNING *`,
             [user_id, question, answer, sources_count]
         );
-
         return rows[0];
     }
 
-    static async findAllByUser(userId) {
+    static async findAllByUser(userId, { limit = 200, offset = 0 } = {}) {
         const { rows } = await pool.query(
-            `SELECT *
-             FROM conversations
+            `SELECT * FROM conversations
              WHERE user_id = $1
-             ORDER BY created_at DESC`,
-            [userId]
+             ORDER BY created_at DESC
+             LIMIT $2 OFFSET $3`,
+            [userId, limit, offset]
         );
-
         return rows;
     }
 
@@ -29,7 +27,6 @@ class Conversation {
             "SELECT COUNT(*)::int AS total FROM conversations WHERE user_id = $1",
             [userId]
         );
-
         return rows[0]?.total ?? 0;
     }
 }

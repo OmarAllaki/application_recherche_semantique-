@@ -55,17 +55,14 @@ export default function Documents() {
   const [selectedDocument, setSelectedDocument] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [draftName, setDraftName] = useState("");
-  const [showAddModal, setShowAddModal] = useState(false);
 
   const fetchDocuments = async () => {
     try {
-      const docsRes = await api.get("/documents");
+      const [docsRes, datasetRes] = await Promise.all([
+        api.get("/documents"),
+        api.get("/documents/dataset"),
+      ]);
       setDocuments(docsRes.data || []);
-      
-      // Get dataset documents from documents_pdf folder
-      console.log("Fetching dataset documents...");
-      const datasetRes = await api.get("/documents/dataset");
-      console.log("Dataset response:", datasetRes.data);
       setDatasetDocuments(datasetRes.data || []);
     } catch (err) {
       console.error("Error fetching documents:", err);
@@ -76,8 +73,46 @@ export default function Documents() {
     }
   };
 
+  // Rafraîchit automatiquement les statuts tant qu'une indexation est en cours
+  const hasIndexing = documents.some((doc) => doc.status === "INDEXING");
   useEffect(() => {
-    fetchDocuments();
+    if (!hasIndexing) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const res = await api.get("/documents");
+        setDocuments(res.data || []);
+      } catch {
+        /* ignore : nouvelle tentative au prochain tick */
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [hasIndexing]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [docsRes, datasetRes] = await Promise.all([
+          api.get("/documents"),
+          api.get("/documents/dataset"),
+        ]);
+        if (!cancelled) {
+          setDocuments(docsRes.data || []);
+          setDatasetDocuments(datasetRes.data || []);
+        }
+      } catch (err) {
+        console.error("Error fetching documents:", err);
+        if (!cancelled) {
+          setDocuments([]);
+          setDatasetDocuments([]);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const startEdit = (doc) => {
@@ -114,15 +149,21 @@ export default function Documents() {
     setBusyId(doc.id);
     try {
       if (doc.is_dataset) {
-        await api.post(`/documents/dataset/${doc.id}/index`);
+        // For dataset documents, use filename instead of id
+        await api.post(
+          `/documents/dataset/${encodeURIComponent(doc.filename)}/index?force=true`,
+          null,
+          { timeout: 15 * 60 * 1000 }
+        );
+        await fetchDocuments();
+        setToast({ type: "success", message: "Document indexé avec succès." });
       } else {
         const res = await api.post(`/documents/${doc.id}/reindex`);
         setDocuments((prev) =>
           prev.map((d) => (d.id === doc.id ? res.data.document : d))
         );
+        setToast({ type: "success", message: "Réindexation lancée en arrière-plan." });
       }
-      await fetchDocuments();
-      setToast({ type: "success", message: "Document réindexé avec succès." });
     } catch (err) {
       setToast({
         type: "error",
@@ -138,7 +179,8 @@ export default function Documents() {
     setBusyId(doc.id);
     try {
       if (doc.is_dataset) {
-        await api.delete(`/documents/dataset/${doc.id}`);
+        // For dataset documents, use filename instead of id
+        await api.delete(`/documents/dataset/${encodeURIComponent(doc.filename)}`);
       } else {
         await api.delete(`/documents/${doc.id}`);
         setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
@@ -167,8 +209,8 @@ export default function Documents() {
     try {
       let response;
       if (doc.is_dataset) {
-        // For dataset documents, serve directly from backend
-        response = await api.get(`/documents/dataset/${doc.id}/pdf`, {
+        // For dataset documents, serve directly from backend using filename
+        response = await api.get(`/documents/dataset/${encodeURIComponent(doc.filename)}/pdf`, {
           responseType: 'blob',
         });
       } else {
@@ -177,8 +219,11 @@ export default function Documents() {
           responseType: 'blob',
         });
       }
-      const url = window.URL.createObjectURL(new Blob([response.data]));
-      window.open(url, '_blank');
+      const url = window.URL.createObjectURL(
+        new Blob([response.data], { type: response.headers?.["content-type"] || "application/pdf" })
+      );
+      window.open(url, "_blank");
+      setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
     } catch (err) {
       console.error("Error viewing PDF:", err);
       setToast({
@@ -190,7 +235,8 @@ export default function Documents() {
 
   const renderDocumentRow = (doc, isDataset = false) => {
     const status = statusMeta[doc.status] || statusMeta.INDEXING;
-    const isBusy = busyId === doc.id;
+    const docId = isDataset ? doc.filename : doc.id;
+    const isBusy = busyId === docId;
     const isEditing = editingId === doc.id;
 
     return (
@@ -246,7 +292,11 @@ export default function Documents() {
           <span
             className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${status.className}`}
           >
-            {isDataset ? "Dataset" : status.label}
+            {isDataset
+              ? doc.indexed_status === "READY"
+                ? "Dataset · indexé"
+                : "Dataset"
+              : status.label}
           </span>
         </td>
         <td className="px-5 py-4 align-top text-slate-500">

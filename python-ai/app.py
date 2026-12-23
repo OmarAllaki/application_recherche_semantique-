@@ -1,342 +1,186 @@
+"""Service IA (FastAPI) : indexation, recherche sémantique/lexicale et RAG."""
+import logging
 import os
-import re
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+import time
 from contextlib import asynccontextmanager
-from pydantic import BaseModel
-from typing import Optional
-from dotenv import load_dotenv
+from typing import List, Optional
 
-from database import init_db
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from pydantic import BaseModel, Field
+
+import config
+from database import check_db, close_pool, delete_chunks, fetch_chunks, init_db
 from document_processor import process_document
-from embedding_engine import embedding_engine, test_ollama
-from rag_engine import generate_answer
+from embedding_engine import check_ollama, embedding_engine, test_ollama
 from search_engine import SearchEngine
 from vector_store import vector_store
 
-load_dotenv()
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)-7s %(name)s - %(message)s",
+)
+logger = logging.getLogger("python-ai")
 
-# =========================================================
-# 🔥 INIT SEARCH ENGINE (IMPORTANT)
-# =========================================================
 search_engine = SearchEngine(vector_store, embedding_engine)
 
 
-# =========================================================
-# 🚀 LIFESPAN (START/STOP SERVER)
-# =========================================================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    print("🚀 Démarrage du service Python AI...")
-    init_db()
+    logger.info("Démarrage du service Python AI")
+    logger.info("UPLOAD_DIR=%s | DATASET_DIR=%s", config.UPLOAD_DIR, config.DATASET_DIR)
+    try:
+        init_db()
+    except Exception as exc:
+        logger.error("PostgreSQL indisponible au démarrage : %s", exc)
     test_ollama()
     yield
-    print("👋 Arrêt du service Python AI...")
+    close_pool()
+    logger.info("Arrêt du service Python AI")
 
 
-app = FastAPI(
-    title="Semantic Search AI",
-    version="1.0.0",
-    lifespan=lifespan
-)
+app = FastAPI(title="Semantic Search AI", version="2.0.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
-# =========================================================
-# 🌍 CORS
-# =========================================================
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+@app.middleware("http")
+async def timing_header(request: Request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    response.headers["X-Process-Time"] = f"{(time.perf_counter() - start) * 1000:.1f}ms"
+    return response
 
 
-# =========================================================
-# 📦 UPLOAD DIR
-# =========================================================
-UPLOAD_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(__file__)),
-    "uploads"
-)
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-
-
-# =========================================================
-# 📌 MODELS
-# =========================================================
+# ---------------------------------------------------------------------------
+# Schémas
+# ---------------------------------------------------------------------------
 class ProcessRequest(BaseModel):
     document_id: int
     file_path: str
     mime_type: str
+    background: bool = False
 
 
 class SearchRequest(BaseModel):
-    query: str
-    limit: Optional[int] = 20
+    query: str = Field(..., min_length=1, max_length=1000)
+    limit: Optional[int] = Field(20, ge=1, le=100)
     mode: Optional[str] = "normal"
-    document_ids: Optional[list[int]] = None
+    document_ids: Optional[List[int]] = None
 
 
 class AskRequest(BaseModel):
-    question: str
-    limit: Optional[int] = 20
-    document_ids: Optional[list[int]] = None
+    question: str = Field(..., min_length=1, max_length=4000)
+    limit: Optional[int] = Field(20, ge=1, le=50)
+    document_ids: Optional[List[int]] = None
 
 
-# =========================================================
-# ❤️ HEALTH CHECK
-# =========================================================
-@app.get("/api/health")
-async def health():
-    return {"status": "OK", "service": "python-ai"}
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _safe_path(file_path: str) -> str:
+    """Refuse les chemins hors des dossiers autorisés (uploads / dataset)."""
+    real = os.path.realpath(file_path)
+    for root in config.ALLOWED_ROOTS:
+        root_real = os.path.realpath(root)
+        if real == root_real or real.startswith(root_real + os.sep):
+            break
+    else:
+        raise HTTPException(status_code=403, detail="Chemin de fichier non autorisé")
+    if not os.path.isfile(real):
+        raise HTTPException(status_code=404, detail="Fichier introuvable")
+    return real
 
 
-# =========================================================
-# 📄 PROCESS DOCUMENT
-# =========================================================
-@app.post("/api/documents/process")
-async def process_document_endpoint(request: ProcessRequest):
-
+def _run_indexing(document_id: int, path: str, mime_type: str) -> int:
     try:
-        print(f"\n📄 Processing document {request.document_id}")
+        return process_document(document_id, path, mime_type)
+    finally:
+        search_engine.cache.clear()
 
-        if not os.path.exists(request.file_path):
-            raise HTTPException(status_code=404, detail="Fichier introuvable")
 
-        result = process_document(
-            request.document_id,
-            request.file_path,
-            request.mime_type
-        )
+def _index(request: ProcessRequest, background_tasks: BackgroundTasks, label: str):
+    path = _safe_path(request.file_path)
+    if request.background:
+        background_tasks.add_task(_run_indexing, request.document_id, path, request.mime_type)
+        return {"message": f"{label} lancée", "status": "INDEXING", "background": True}
+    try:
+        created = _run_indexing(request.document_id, path, request.mime_type)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"message": f"{label} terminée", "status": "READY", "chunks_created": created}
 
-        return {
-            "message": "Document traité",
-            "chunks_created": result
-        }
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+@app.get("/api/health")
+def health():
+    db_ok = check_db()
+    ollama_ok = check_ollama()
+    return {
+        "status": "OK" if db_ok else "DEGRADED",
+        "service": "python-ai",
+        "database": db_ok,
+        "ollama": ollama_ok,
+        "embed_model": config.EMBED_MODEL,
+        "chat_model": config.CHAT_MODEL,
+    }
+
+
+@app.post("/api/documents/process")
+def process_document_endpoint(request: ProcessRequest, background_tasks: BackgroundTasks):
+    return _index(request, background_tasks, "Indexation")
 
 
 @app.post("/api/documents/reindex")
-async def reindex_document_endpoint(request: ProcessRequest):
-    try:
-        print(f"\n🔁 Reindex document {request.document_id}")
-
-        if not os.path.exists(request.file_path):
-            raise HTTPException(status_code=404, detail="Fichier introuvable")
-
-        result = process_document(
-            request.document_id,
-            request.file_path,
-            request.mime_type
-        )
-
-        return {
-            "message": "Document réindexé",
-            "chunks_created": result
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def reindex_document_endpoint(request: ProcessRequest, background_tasks: BackgroundTasks):
+    return _index(request, background_tasks, "Réindexation")
 
 
 @app.delete("/api/documents/{document_id}")
-async def delete_document_chunks(document_id: int):
-    try:
-        import psycopg2
-        from dotenv import load_dotenv
-        from pgvector.psycopg2 import register_vector
-
-        load_dotenv()
-        DATABASE_URL = os.getenv("DATABASE_URL")
-
-        conn = psycopg2.connect(DATABASE_URL)
-        register_vector(conn)
-        cur = conn.cursor()
-        cur.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
-        conn.commit()
-        cur.close()
-        conn.close()
-
-        return {"message": "Chunks supprimés"}
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def delete_document_chunks(document_id: int):
+    deleted = delete_chunks(document_id)
+    search_engine.cache.clear()
+    return {"message": "Chunks supprimés", "deleted": deleted}
 
 
 @app.get("/api/documents/{document_id}/chunks")
-async def get_document_chunks(document_id: int):
-    try:
-        import psycopg2
-        from dotenv import load_dotenv
-        from pgvector.psycopg2 import register_vector
-
-        load_dotenv()
-        DATABASE_URL = os.getenv("DATABASE_URL")
-
-        conn = psycopg2.connect(DATABASE_URL)
-        register_vector(conn)
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT content, page_number, section, chunk_index FROM chunks WHERE document_id = %s ORDER BY chunk_index ASC",
-            (document_id,)
-        )
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        chunks = [
-            {
-                "content": row[0],
-                "page_number": row[1],
-                "section": row[2],
-                "chunk_index": row[3]
-            }
-            for row in rows
-        ]
-
-        return {"chunks": chunks}
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def get_document_chunks(document_id: int):
+    return {"chunks": fetch_chunks(document_id)}
 
 
-# =========================================================
-# 🔍 SEARCH (GOOGLE LIKE)
-# =========================================================
 @app.post("/api/search")
-async def search(request: SearchRequest):
-
+def search(request: SearchRequest):
+    mode = request.mode if request.mode in ("normal", "semantic") else "normal"
     try:
-        print(f"\n🔍 Search: {request.query}")
-
-        mode = request.mode if request.mode in ("normal", "semantic") else "normal"
-
         return search_engine.search(
-            request.query,
-            request.limit or 20,
-            mode=mode,
+            request.query, request.limit or 20, mode=mode,
             document_ids=request.document_ids,
         )
+    except Exception as exc:
+        logger.exception("Erreur de recherche")
+        raise HTTPException(status_code=500, detail=str(exc))
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
-
-# =========================================================
-# 🤖 RAG CHAT (CORE IA)
-# =========================================================
 @app.post("/api/ask")
-async def ask(request: AskRequest):
-
+def ask(request: AskRequest):
     try:
-        print(f"\n🤖 Question: {request.question}")
-
-        limit = request.limit or 20
-
-        # ==========================================
-        # 1. RETRIEVAL (vector search)
-        # ==========================================
-        results = search_engine.hybrid_search(
-            request.question,
-            limit,
-            document_ids=request.document_ids
+        return search_engine.ask(
+            request.question, request.limit or 20, document_ids=request.document_ids
         )
-
-        if not results:
-            return {
-                "answer": "Je n'ai trouvé aucun contenu dans vos documents.",
-                "sources": []
-            }
-
-        # ==========================================
-        # 2. BUILD CONTEXT
-        # ==========================================
-        context = "\n\n---\n\n".join(
-            r["content"] for r in results[:10]
-        )
-
-        # ==========================================
-        # 3. SIMPLE RULES (optional boost)
-        # ==========================================
-        q = request.question.lower()
-
-        if "python" in q and "année" in q:
-            match = re.search(r"1989|1991", context)
-            if match:
-                return {
-                    "answer": f"📅 Python date trouvée : {match.group()}",
-                    "sources": results[:5]
-                }
-
-        # ==========================================
-        # 4. LLM GENERATION
-        # ==========================================
-        answer = generate_answer(
-            request.question,
-            context
-        )
-
-        # ==========================================
-        # 5. SOURCES
-        # ==========================================
-        from highlighter import highlight_html, extract_terms
-
-        terms = extract_terms(request.question)
-
-        sources = [
-            {
-                "document_id": r.get("document_id"),
-                "similarity": r.get("similarity", 0),
-                "content": r["content"][:200],
-                "content_html": highlight_html(r["content"][:200], terms),
-            }
-            for r in results[:10]
-        ]
-
-        grouped = {}
-        for r in results:
-            doc_id = r.get("document_id")
-            if doc_id is None:
-                continue
-            grouped.setdefault(doc_id, []).append(r)
-
-        document_answers = []
-        for doc_id, chunks in list(grouped.items())[:5]:
-            ctx = "\n\n".join(c["content"] for c in chunks[:3])
-            try:
-                doc_answer = generate_answer(request.question, ctx)
-            except Exception:
-                doc_answer = chunks[0]["content"][:300]
-
-            document_answers.append({
-                "document_id": doc_id,
-                "passage_count": len(chunks),
-                "answer": doc_answer,
-                "answer_html": highlight_html(doc_answer, terms),
-            })
-
-        return {
-            "answer": answer,
-            "answer_html": highlight_html(answer, terms),
-            "sources": sources,
-            "document_answers": document_answers,
-        }
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.exception("Erreur RAG")
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
-# =========================================================
-# 🚀 RUN SERVER
-# =========================================================
+@app.post("/api/cache/clear")
+def clear_cache():
+    search_engine.cache.clear()
+    return {"message": "Cache vidé"}
+
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(
-        "app:app",
-        host="0.0.0.0",
-        port=int(os.getenv("PORT", 8000)),
-        reload=True
-    )
+
+    uvicorn.run("app:app", host="0.0.0.0", port=config.PORT,
+                reload=os.getenv("RELOAD", "false").lower() == "true")

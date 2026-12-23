@@ -1,0 +1,6 @@
+node_modules/
+uploads/
+documents_pdf/
+test/
+.env
+*.log

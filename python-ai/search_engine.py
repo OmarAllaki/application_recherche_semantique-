@@ -1,286 +1,310 @@
-from collections import defaultdict
+"""Moteur de recherche : lexical, sémantique, hybride (RRF) + réponses par document."""
+import hashlib
+import json
+import logging
+import threading
+import time
+from collections import OrderedDict, defaultdict
 from typing import Any, Dict, List, Optional
 
-from database import get_document_names
-from highlighter import build_snippet, extract_terms
-from rag_engine import generate_answer
+import config
+from database import get_document_names_with_meta
+from highlighter import build_snippet, extract_terms, highlight_html
+from rag_engine import generate_many
+
+logger = logging.getLogger("python-ai.search")
+
+
+class TTLCache:
+    """Petit cache LRU thread-safe avec expiration."""
+
+    def __init__(self, maxsize: int, ttl: int):
+        self.maxsize = maxsize
+        self.ttl = ttl
+        self._data: "OrderedDict[str, tuple]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def make_key(*parts: Any) -> str:
+        raw = json.dumps(parts, sort_keys=True, default=str)
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+    def get(self, key: str):
+        if self.ttl <= 0:
+            return None
+        with self._lock:
+            item = self._data.get(key)
+            if not item:
+                return None
+            expires, value = item
+            if expires < time.time():
+                self._data.pop(key, None)
+                return None
+            self._data.move_to_end(key)
+            return value
+
+    def set(self, key: str, value) -> None:
+        if self.ttl <= 0:
+            return
+        with self._lock:
+            self._data[key] = (time.time() + self.ttl, value)
+            self._data.move_to_end(key)
+            while len(self._data) > self.maxsize:
+                self._data.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+
+def _doc_id(r: dict):
+    return r.get("document_id") or (r.get("metadata") or {}).get("document_id")
+
+
+def _content(r: dict) -> str:
+    return (r.get("metadata") or {}).get("content") or r.get("content") or ""
+
+
+def _key(r: dict):
+    return r.get("id") or (r.get("metadata") or {}).get("content_hash") or id(r)
 
 
 class SearchEngine:
-
-    def __init__(self, vector_store, embedder, text_searcher=None):
+    def __init__(self, vector_store, embedder):
         self.vector_store = vector_store
         self.embedder = embedder
-        self.text_searcher = text_searcher
+        self.cache = TTLCache(config.SEARCH_CACHE_SIZE, config.SEARCH_CACHE_TTL)
 
-    def semantic_search(
-        self,
-        query: str,
-        top_k: int = 10,
-        document_ids=None,
-    ):
-        try:
-            query_vector = self.embedder.embed(query)
+    # ------------------------------------------------------------------ #
+    # Briques de base
+    # ------------------------------------------------------------------ #
+    def semantic_search(self, query: str, top_k: int = 10, document_ids=None) -> List[dict]:
+        query_vector = self.embedder.embed(query)
+        if query_vector:
+            try:
+                return self.vector_store.search(query_vector, top_k=top_k,
+                                                document_ids=document_ids)
+            except Exception as exc:
+                logger.warning("Recherche vectorielle en échec : %s", exc)
+        logger.info("Repli sémantique -> lexical")
+        return self.lexical_search(query, top_k, document_ids=document_ids)
 
-            results = self.vector_store.search(
-                query_vector=query_vector,
-                top_k=top_k * 2,  # Fetch more results for better quality
-                document_ids=document_ids,
-            )
-            # Return only top_k results
-            results = results[:top_k]
-        except Exception as exc:
-            print(f"⚠️ Fallback sémantique -> lexicale : {exc}")
-            results = self.lexical_search(
-                query,
-                top_k=top_k,
-                document_ids=document_ids,
-            )
+    def lexical_search(self, query: str, top_k: int = 10, document_ids=None) -> List[dict]:
+        return self.vector_store.lexical_search(query, top_k=top_k,
+                                                document_ids=document_ids)
 
-        for r in results:
-            r["score"] = r.get("score", 0.0)
+    def hybrid_search(self, query: str, top_k: int = 10, document_ids=None,
+                      k: int = 60) -> List[dict]:
+        """Fusion Reciprocal Rank Fusion (RRF) des résultats sémantiques et lexicaux.
 
-        return results
+        La RRF ne dépend pas de l'échelle des scores, ce qui la rend robuste
+        pour combiner distance cosinus et rang full-text.
+        """
+        semantic = self.semantic_search(query, top_k, document_ids=document_ids)
+        lexical = self.lexical_search(query, top_k, document_ids=document_ids)
 
-    def lexical_search(
-        self,
-        query: str,
-        top_k: int = 10,
-        document_ids=None,
-    ):
-        if self.text_searcher:
-            return self.text_searcher.search(query, top_k=top_k)
+        fused: Dict[Any, float] = defaultdict(float)
+        by_key: Dict[Any, dict] = {}
+        for results in (semantic, lexical):
+            for rank, r in enumerate(results):
+                key = _key(r)
+                fused[key] += 1.0 / (k + rank + 1)
+                by_key.setdefault(key, r)
 
-        if hasattr(self.vector_store, "lexical_search"):
-            return self.vector_store.lexical_search(
-                query,
-                top_k=top_k,
-                document_ids=document_ids,
-            )
+        ordered = sorted(by_key.items(), key=lambda kv: fused[kv[0]], reverse=True)
+        out = []
+        for key, r in ordered[:top_k]:
+            r = dict(r)
+            r["similarity"] = r.get("similarity", r.get("score", 0))
+            r["score"] = round(fused[key], 6)
+            out.append(r)
+        return out
 
-        return []
-
-    def hybrid_search(
-        self,
-        query: str,
-        top_k: int = 10,
-        alpha: float = 0.7,
-        document_ids=None,
-    ):
-        semantic = self.semantic_search(
-            query,
-            top_k,
-            document_ids=document_ids,
-        )
-        lexical = self.lexical_search(
-            query,
-            top_k,
-            document_ids=document_ids,
-        )
-
-        scores = {}
-
-        for r in semantic:
-            # Sécurité pour éviter les erreurs
-            if "metadata" in r and "content_hash" in r["metadata"]:
-                key = r["metadata"]["content_hash"]
-                scores[key] = scores.get(key, 0) + alpha * r.get("score", 0)
-
-        for r in lexical:
-            if "metadata" in r and "content_hash" in r["metadata"]:
-                key = r["metadata"]["content_hash"]
-                scores[key] = scores.get(key, 0) + (1 - alpha) * r.get("score", 0.5)
-
-        all_results = semantic + lexical
-        unique = {}
-
-        for r in all_results:
-            if "metadata" in r and "content_hash" in r["metadata"]:
-                key = r["metadata"]["content_hash"]
-                if key not in unique:
-                    unique[key] = r
-
-        final_results = list(unique.values())
-        final_results.sort(
-            key=lambda x: scores.get(x["metadata"]["content_hash"], 0) if "metadata" in x and "content_hash" in x["metadata"] else 0,
-            reverse=True,
-        )
-
-        for r in final_results:
-            if "metadata" in r and "content_hash" in r["metadata"]:
-                r["score"] = scores.get(r["metadata"]["content_hash"], r.get("score", 0))
-
-        return final_results[:top_k]
-
+    # ------------------------------------------------------------------ #
+    # API publique
+    # ------------------------------------------------------------------ #
     def search(self, query: str, top_k: int = 20, mode: str = "normal", document_ids=None):
+        ids = sorted(document_ids) if document_ids else None
+        cache_key = TTLCache.make_key("search", query.strip().lower(), top_k, mode, ids)
+        cached = self.cache.get(cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
+
         if mode == "semantic":
-            return self.search_semantic(query, top_k, document_ids=document_ids)
+            results = self.semantic_search(query, top_k, document_ids=ids)
+        else:
+            results = self.lexical_search(query, top_k, document_ids=ids)
 
-        return self.search_normal(query, top_k, document_ids=document_ids)
+        names, meta = get_document_names_with_meta([_doc_id(r) for r in results])
+        formatted = self._format_results(query, results, mode, names, meta)
+        answers = (
+            self._build_document_answers(query, results, names, meta)
+            if mode == "semantic" else []
+        )
 
-    def search_normal(self, query: str, top_k: int = 20, document_ids=None):
-        results = self.lexical_search(query, top_k, document_ids=document_ids)
-        formatted = self._format_results(query, results, mode="normal")
-
-        return {
+        payload = {
             "query": query,
-            "mode": "normal",
+            "mode": mode,
             "total": len(formatted),
             "results": formatted,
-            "document_answers": [],
+            "document_answers": answers,
         }
+        self.cache.set(cache_key, payload)
+        return payload
 
-    def search_semantic(self, query: str, top_k: int = 20, document_ids=None):
-        results = self.semantic_search(query, top_k, document_ids=document_ids)
-        formatted = self._format_results(query, results, mode="semantic")
-        document_answers = self._build_document_answers(query, results)
+    def ask(self, question: str, limit: int = 20, document_ids=None) -> dict:
+        ids = sorted(document_ids) if document_ids else None
+        cache_key = TTLCache.make_key("ask", question.strip().lower(), limit, ids)
+        cached = self.cache.get(cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
 
-        return {
-            "query": query,
-            "mode": "semantic",
-            "total": len(formatted),
-            "results": formatted,
+        results = self.hybrid_search(question, limit, document_ids=ids)
+        if not results:
+            return {
+                "answer": "Je n'ai trouvé aucun contenu pertinent dans vos documents.",
+                "answer_html": "",
+                "sources": [],
+                "document_answers": [],
+            }
+
+        terms = extract_terms(question)
+        grouped = self._group_by_document(results)
+        names, meta = get_document_names_with_meta(list(grouped.keys()))
+        top_docs = list(grouped.items())[:3]
+
+        # Réponse globale + réponses par document générées EN PARALLÈLE
+        global_ctx = "\n\n---\n\n".join(_content(r) for r in results[:8])
+        jobs = [(question, global_ctx)] + [
+            (question, "\n\n".join(_content(c) for c in chunks[:3]))
+            for _, chunks in top_docs
+        ]
+        answers = generate_many(jobs)
+        answer, doc_answers = answers[0], answers[1:]
+
+        sources = [
+            {
+                "document_id": _doc_id(r),
+                "document_title": names.get(_doc_id(r)),
+                "similarity": r.get("similarity", 0),
+                "page_number": (r.get("metadata") or {}).get("page_number"),
+                "content": _content(r)[:200],
+                "content_html": highlight_html(_content(r)[:200], terms),
+            }
+            for r in results[:10]
+        ]
+
+        document_answers = []
+        for (doc_id, chunks), doc_answer in zip(top_docs, doc_answers):
+            doc_meta = meta.get(doc_id, {})
+            document_answers.append({
+                "document_id": doc_id,
+                "document_title": names.get(doc_id) or f"Document #{doc_id}",
+                "document_filename": doc_meta.get("filename"),
+                "is_dataset": bool(doc_meta.get("is_dataset")),
+                "passage_count": len(chunks),
+                "answer": doc_answer,
+                "answer_html": highlight_html(doc_answer, terms),
+            })
+
+        payload = {
+            "answer": answer,
+            "answer_html": highlight_html(answer, terms),
+            "sources": sources,
             "document_answers": document_answers,
         }
+        self.cache.set(cache_key, payload)
+        return payload
 
-    def _format_results(self, query: str, results: List[dict], mode: str):
-        # Extraire les document_id en sécurité
-        doc_ids = []
+    # ------------------------------------------------------------------ #
+    # Helpers
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _group_by_document(results: List[dict]) -> "OrderedDict[int, List[dict]]":
+        grouped: "OrderedDict[int, List[dict]]" = OrderedDict()
         for r in results:
-            if "document_id" in r:
-                doc_ids.append(r["document_id"])
-            elif "metadata" in r and "document_id" in r["metadata"]:
-                doc_ids.append(r["metadata"]["document_id"])
-        
-        doc_names = get_document_names(doc_ids)
+            doc_id = _doc_id(r)
+            if doc_id is not None:
+                grouped.setdefault(doc_id, []).append(r)
+        return grouped
+
+    def _format_results(self, query: str, results: List[dict], mode: str,
+                        names: Dict[int, str], meta_map: Dict[int, dict]) -> List[dict]:
         formatted = []
-
         for r in results:
-            # Sécuriser l'accès aux métadonnées
-            if "metadata" in r:
-                meta = r["metadata"]
-                doc_id = r.get("document_id") or meta.get("document_id")
-                content = meta.get("content", r.get("content", ""))
-            else:
-                meta = {}
-                doc_id = r.get("document_id")
-                content = r.get("content", "")
-            
-            snippet_data = build_snippet(content, query)
-
+            meta = r.get("metadata") or {}
+            doc_id = _doc_id(r)
+            snippet = build_snippet(_content(r), query)
+            doc_meta = meta_map.get(doc_id, {})
             formatted.append({
-                "title": doc_names.get(
-                    doc_id,
-                    self._generate_title(meta, doc_id),
-                ),
-                "snippet": snippet_data["snippet"],
-                "snippet_html": snippet_data["snippet_html"],
-                "highlights": snippet_data["highlights"],
+                "title": names.get(doc_id) or self._generate_title(meta, doc_id),
+                "snippet": snippet["snippet"],
+                "snippet_html": snippet["snippet_html"],
+                "highlights": snippet["highlights"],
                 "page_number": meta.get("page_number"),
                 "section": meta.get("section"),
                 "score": round(float(r.get("score", 0)), 4),
                 "chunk_index": meta.get("chunk_index"),
                 "document_id": doc_id,
+                "document_filename": doc_meta.get("filename"),
+                "is_dataset": bool(doc_meta.get("is_dataset")),
                 "mode": mode,
             })
-
         return formatted
 
-    def _format_single(self, query: str, result: dict) -> dict:
-        if "metadata" in result:
-            meta = result["metadata"]
-            content = meta.get("content", result.get("content", ""))
-        else:
-            meta = {}
-            content = result.get("content", "")
-            
-        snippet_data = build_snippet(content, query)
-
+    @staticmethod
+    def _format_passage(query: str, r: dict) -> dict:
+        snippet = build_snippet(_content(r), query)
         return {
-            "snippet": snippet_data["snippet"],
-            "snippet_html": snippet_data["snippet_html"],
-            "page_number": meta.get("page_number"),
-            "score": round(float(result.get("score", 0)), 4),
+            "snippet": snippet["snippet"],
+            "snippet_html": snippet["snippet_html"],
+            "page_number": (r.get("metadata") or {}).get("page_number"),
+            "score": round(float(r.get("score", 0)), 4),
         }
 
-    def _build_document_answers(self, query: str, results: List[dict]):
-        if not results:
-            return []
-
-        grouped: Dict[int, List[dict]] = defaultdict(list)
-
-        for r in results:
-            doc_id = r.get("document_id")
-            if doc_id is None and "metadata" in r:
-                doc_id = r["metadata"].get("document_id")
-                
-            if doc_id is not None:
-                grouped[doc_id].append(r)
-
+    def _build_document_answers(self, query: str, results: List[dict],
+                                names: Dict[int, str], meta: Dict[int, dict]) -> List[dict]:
+        grouped = self._group_by_document(results)
         if not grouped:
             return []
 
-        doc_ids = list(grouped.keys())
-        doc_names = get_document_names(doc_ids)
-
-        answers = []
-
-        for doc_id in sorted(
-            grouped.keys(),
-            key=lambda d: max(c.get("score", 0) for c in grouped[d]) if grouped[d] else 0,
+        top_ids = sorted(
+            grouped,
+            key=lambda d: max(c.get("score", 0) for c in grouped[d]),
             reverse=True,
-        )[:5]:
-            chunks = grouped[doc_id]
-            chunks.sort(key=lambda c: c.get("score", 0), reverse=True)
-            top_chunks = chunks[:4]
-            
-            # Sécuriser l'extraction du contexte
-            contexts = []
-            for c in top_chunks:
-                if "metadata" in c:
-                    contexts.append(c["metadata"].get("content", ""))
-                else:
-                    contexts.append(c.get("content", ""))
-                    
-            context = "\n\n".join(contexts)
+        )[:5]
 
-            try:
-                answer = generate_answer(query, context)
-            except Exception as e:
-                print(f"⚠️ Erreur génération réponse: {e}")
-                answer = contexts[0][:300] if contexts else ""
+        top_chunks = {}
+        for doc_id in top_ids:
+            chunks = sorted(grouped[doc_id], key=lambda c: c.get("score", 0), reverse=True)
+            top_chunks[doc_id] = chunks[:4]
 
-            # Sécuriser le titre du document
-            doc_title = doc_names.get(doc_id, f"Document #{doc_id}")
-
-            answers.append({
-                "document_id": doc_id,
-                "document_title": doc_title,
-                "passage_count": len(chunks),
-                "answer": answer,
-                "answer_html": self._highlight_answer(answer, query),
-                "passages": [
-                    self._format_single(query, c) for c in top_chunks
-                ],
-            })
-
-        return answers
-
-    def _highlight_answer(self, answer: str, query: str) -> str:
-        if not answer:
-            return ""
+        answers = generate_many([
+            (query, "\n\n".join(_content(c) for c in top_chunks[d])) for d in top_ids
+        ])
         terms = extract_terms(query)
-        from highlighter import highlight_html
-        return highlight_html(answer, terms)
 
-    def _generate_title(self, meta: Dict[str, Any], document_id=None):
+        out = []
+        for doc_id, answer in zip(top_ids, answers):
+            doc_meta = meta.get(doc_id, {})
+            out.append({
+                "document_id": doc_id,
+                "document_title": names.get(doc_id) or f"Document #{doc_id}",
+                "document_filename": doc_meta.get("filename"),
+                "is_dataset": bool(doc_meta.get("is_dataset")),
+                "passage_count": len(grouped[doc_id]),
+                "answer": answer,
+                "answer_html": highlight_html(answer, terms) if answer else "",
+                "passages": [self._format_passage(query, c) for c in top_chunks[doc_id]],
+            })
+        return out
+
+    @staticmethod
+    def _generate_title(meta: Dict[str, Any], document_id=None) -> str:
         if document_id:
             return f"Document #{document_id}"
-
         if meta.get("section"):
             return meta["section"]
-
         if meta.get("page_number"):
             return f"Page {meta['page_number']}"
-
         return "Document"

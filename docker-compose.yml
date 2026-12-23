@@ -1,59 +1,141 @@
-version: '3.8'
-
 services:
   postgres:
     image: pgvector/pgvector:pg16
+    container_name: semantic_postgres
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: semantic_search
-      POSTGRES_USER: user
-      POSTGRES_PASSWORD: password
+      POSTGRES_DB: ${POSTGRES_DB:-semantic_search}
+      POSTGRES_USER: ${POSTGRES_USER:-user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "effective_cache_size=768MB"
+      - "-c"
+      - "maintenance_work_mem=128MB"
+      - "-c"
+      - "work_mem=16MB"
+      - "-c"
+      - "max_connections=100"
     ports:
-      - "5433:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-
-  backend:
-    build: ./backend
-    ports:
-      - "5000:5000"
-    environment:
-      DATABASE_URL: postgresql://user:password@postgres:5432/semantic_search
-    depends_on:
-      - postgres
-    volumes:
-      - ./backend:/app
-      - /app/node_modules
-
-  python-ai:
-    build: ./python-ai
-    ports:
-      - "8000:8000"
-    environment:
-      DATABASE_URL: postgresql://user:password@postgres:5432/semantic_search
-      OLLAMA_HOST: http://ollama:11434
-    depends_on:
-      - postgres
-      - ollama
-    volumes:
-      - ./python-ai:/app
+      - ./backend/src/config/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-user} -d ${POSTGRES_DB:-semantic_search}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   ollama:
     image: ollama/ollama:latest
+    container_name: semantic_ollama
+    restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "${OLLAMA_PORT:-11434}:11434"
     volumes:
       - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: semantic_ollama_init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - |
+        echo "Pulling embedding model: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}..."
+        ollama pull ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
+        echo "Pulling chat model: ${OLLAMA_CHAT_MODEL:-llama3}..."
+        ollama pull ${OLLAMA_CHAT_MODEL:-llama3}
+        echo "Ollama models ready."
+    restart: "no"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: semantic_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-semantic_search}
+      JWT_SECRET: ${JWT_SECRET:-change-this-secret-in-production-min-32-chars}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      PYTHON_API_URL: http://python-ai:8000
+      UPLOAD_DIR: /data/uploads
+      DATASET_DIR: /data/documents_pdf
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-20}
+    ports:
+      - "${BACKEND_PORT:-5000}:5000"
+    volumes:
+      - uploads_data:/data/uploads
+      - ./documents_pdf:/data/documents_pdf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5000/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  python-ai:
+    build:
+      context: ./python-ai
+      dockerfile: Dockerfile
+    container_name: semantic_python_ai
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    environment:
+      PORT: 8000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-semantic_search}
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3}
+      UPLOAD_DIR: /data/uploads
+      DATASET_DIR: /data/documents_pdf
+    ports:
+      - "${PYTHON_AI_PORT:-8000}:8000"
+    volumes:
+      - uploads_data:/data/uploads
+      - ./documents_pdf:/data/documents_pdf:ro
 
   frontend:
-    build: ./frontend
-    ports:
-      - "5173:5173"
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: semantic_frontend
+    restart: unless-stopped
     depends_on:
-      - backend
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
 
 volumes:
   postgres_data:
   ollama_data:
+  uploads_data:

@@ -23,7 +23,7 @@ export default function SearchBar({ onSearch, loading = false, mode, onModeChang
           }`}
         >
           <Search className="h-4 w-4" />
-          Recherche normale
+          Recherche syntaxique
         </button>
         <button
           type="button"
@@ -40,9 +40,7 @@ export default function SearchBar({ onSearch, loading = false, mode, onModeChang
       </div>
 
       <p className="text-sm text-slate-500">
-        {mode === "normal"
-          ? "Comme Google : recherche par mots-clés exacts dans vos documents."
-          : "IA vectorielle : comprend le sens de votre question et génère des réponses par document."}
+        
       </p>
 
       <form

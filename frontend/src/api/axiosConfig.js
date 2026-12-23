@@ -2,7 +2,8 @@ import axios from "axios";
 
 const api = axios.create({
   baseURL: "/api",
-  timeout: 60000,
+  // Les requêtes RAG (génération LLM) peuvent être longues au premier appel
+  timeout: 180000,
 });
 
 api.interceptors.request.use((config) => {

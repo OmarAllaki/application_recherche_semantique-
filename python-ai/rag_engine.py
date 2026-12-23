@@ -1,134 +1,27 @@
-import os
-from typing import List
+"""Génération de réponses (RAG) via le LLM Ollama."""
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from typing import List, Sequence, Tuple
 
 import requests
-from dotenv import load_dotenv
+from requests.adapters import HTTPAdapter
 
-load_dotenv()
+import config
 
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-CHAT_MODEL = os.getenv("OLLAMA_CHAT_MODEL", os.getenv("LLM_MODEL", "llama3.2"))
+logger = logging.getLogger("python-ai.rag")
 
+_session = requests.Session()
+_session.mount("http://", HTTPAdapter(pool_connections=8, pool_maxsize=16))
+_session.mount("https://", HTTPAdapter(pool_connections=8, pool_maxsize=16))
 
-def _extractive_fallback(question: str, context: str) -> str:
-    if not context.strip():
-        return "Je n'ai trouvé aucun passage exploitable dans les documents indexés."
+# Pool partagé pour paralléliser les appels au LLM (réponses par document, etc.)
+_llm_pool = ThreadPoolExecutor(max_workers=max(1, config.LLM_CONCURRENCY),
+                               thread_name_prefix="llm")
 
-    segments = [segment.strip() for segment in context.split("\n") if segment.strip()]
-    question_terms = {term.lower() for term in question.split() if len(term) > 2}
-
-    if question_terms:
-        ranked = sorted(
-            segments,
-            key=lambda segment: sum(
-                1 for term in question_terms if term in segment.lower()
-            ),
-            reverse=True,
-        )
-        best = ranked[0]
-    else:
-        best = segments[0]
-
-    return (
-        "Le modèle de génération n'est pas disponible pour le moment. "
-        f"Voici le passage le plus pertinent trouvé dans vos documents : {best[:500]}"
-    )
-
-
-class RAGEngine:
-
-    def __init__(self, embedder, vector_store, llm):
-
-        """
-        embedder: module qui transforme texte → vecteur
-        vector_store: pgvector / FAISS / autre
-        llm: modèle de génération (OpenAI, Ollama, etc.)
-        """
-
-        self.embedder = embedder
-        self.vector_store = vector_store
-        self.llm = llm
-
-    # -----------------------
-    # INDEXATION
-    # -----------------------
-    def index_chunks(self, chunks: List[dict]):
-
-        vectors = []
-
-        for chunk in chunks:
-
-            embedding = self.embedder.embed(chunk["content"])
-
-            vectors.append({
-                "embedding": embedding,
-                "metadata": chunk
-            })
-
-        self.vector_store.upsert(vectors)
-
-        return len(vectors)
-
-    # -----------------------
-    # RETRIEVAL
-    # -----------------------
-    def retrieve(self, query: str, top_k: int = 5):
-
-        query_vector = self.embedder.embed(query)
-
-        results = self.vector_store.search(
-            query_vector,
-            top_k=top_k
-        )
-
-        return results
-
-    # -----------------------
-    # GENERATION (RAG)
-    # -----------------------
-    def generate_answer(self, query: str, top_k: int = 5):
-
-        docs = self.retrieve(query, top_k=top_k)
-
-        context = "\n\n".join(
-            [d["metadata"]["content"] for d in docs]
-        )
-
-        prompt = f"""
-Tu es un assistant IA. Répond uniquement avec le contexte.
-
-CONTEXTE:
-{context}
-
-QUESTION:
-{query}
-
-Réponse:
-"""
-
-        response = self.llm.generate(prompt)
-
-        return {
-            "answer": response,
-            "sources": [
-                d["metadata"] for d in docs
-            ]
-        }
-
-
-def generate_answer(question: str, context: str) -> str:
-    if not context.strip():
-        return "Je n'ai trouvé aucun contexte pertinent dans vos documents."
-
-    # Truncate context if too long to avoid timeout
-    max_context_length = 8000
-    if len(context) > max_context_length:
-        context = context[:max_context_length] + "..."
-
-    prompt = f"""Tu es un assistant IA spécialisé dans la recherche documentaire.
+PROMPT_TEMPLATE = """Tu es un assistant IA spécialisé dans la recherche documentaire.
 Réponds uniquement en te basant sur le contexte fourni ci-dessous.
-Si la réponse n'est pas dans le contexte, dis-le clairement en français.
-Réponds de façon concise, structurée et utile. Utilise des puces si nécessaire.
+Si la réponse n'est pas dans le contexte, dis-le clairement.
+Réponds en français, de façon concise, précise et structurée.
 
 CONTEXTE:
 {context}
@@ -138,25 +31,58 @@ QUESTION:
 
 Réponse:"""
 
+
+def _extractive_fallback(question: str, context: str) -> str:
+    if not context.strip():
+        return "Je n'ai trouvé aucun passage exploitable dans les documents indexés."
+
+    segments = [s.strip() for s in context.split("\n") if s.strip()]
+    terms = {t.lower() for t in question.split() if len(t) > 2}
+    best = (
+        max(segments, key=lambda s: sum(1 for t in terms if t in s.lower()))
+        if terms else segments[0]
+    )
+    return (
+        "Le modèle de génération n'est pas disponible pour le moment. "
+        f"Voici le passage le plus pertinent trouvé dans vos documents : {best[:500]}"
+    )
+
+
+def generate_answer(question: str, context: str) -> str:
+    if not context or not context.strip():
+        return "Je n'ai trouvé aucun contexte pertinent dans vos documents."
+
+    if len(context) > config.LLM_MAX_CONTEXT_CHARS:
+        context = context[: config.LLM_MAX_CONTEXT_CHARS] + "..."
+
     try:
-        response = requests.post(
-            f"{OLLAMA_HOST}/api/generate",
+        response = _session.post(
+            f"{config.OLLAMA_HOST}/api/generate",
             json={
-                "model": CHAT_MODEL,
-                "prompt": prompt,
+                "model": config.CHAT_MODEL,
+                "prompt": PROMPT_TEMPLATE.format(context=context, question=question),
                 "stream": False,
+                "keep_alive": "30m",
                 "options": {
-                    "temperature": 0.2,
-                    "top_p": 0.9,
-                    "num_predict": 400,
-                    "num_ctx": 4096
-                }
+                    "temperature": 0.1,
+                    "top_p": 0.8,
+                    "num_predict": config.LLM_NUM_PREDICT,
+                    "num_ctx": config.LLM_NUM_CTX,
+                },
             },
-            timeout=60,
+            timeout=config.LLM_TIMEOUT,
         )
         response.raise_for_status()
         answer = response.json().get("response", "").strip()
         return answer or _extractive_fallback(question, context)
-    except Exception as e:
-        print(f"⚠️ Erreur LLM: {e}")
+    except Exception as exc:
+        logger.warning("Erreur LLM : %s", exc)
         return _extractive_fallback(question, context)
+
+
+def generate_many(jobs: Sequence[Tuple[str, str]]) -> List[str]:
+    """Génère plusieurs réponses (question, contexte) en parallèle."""
+    if not jobs:
+        return []
+    futures = [_llm_pool.submit(generate_answer, q, c) for q, c in jobs]
+    return [f.result() for f in futures]

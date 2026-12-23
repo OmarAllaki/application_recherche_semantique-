@@ -1,42 +1,24 @@
-const axios = require("axios");
+const { python, pythonError } = require("../services/pythonClient");
+const resolveDocumentScope = require("../services/documentScope");
+const asyncHandler = require("../utils/asyncHandler");
 
-const PYTHON_API = process.env.PYTHON_API_URL || "http://localhost:8000";
+exports.semanticSearch = asyncHandler(async (req, res) => {
+    const { query, mode = "normal", limit, document_ids } = req.body;
+    const searchMode = mode === "semantic" ? "semantic" : "normal";
 
-exports.semanticSearch = async (req, res) => {
+    const scope = await resolveDocumentScope(req.user.id, document_ids);
+    if (!scope.length) {
+        return res.json({ query, mode: searchMode, total: 0, results: [], document_answers: [] });
+    }
 
     try {
-
-        const { query, mode = "normal", limit, document_ids } = req.body;
-
-        if (!query?.trim()) {
-            return res.status(400).json({
-                success: false,
-                message: "La requête est obligatoire",
-            });
-        }
-
-        const searchMode = mode === "semantic" ? "semantic" : "normal";
-
-        const response = await axios.post(
-            `${PYTHON_API}/api/search`,
-            { query, mode: searchMode, limit, document_ids },
-            { timeout: searchMode === "semantic" ? 120000 : 60000 }
+        const { data } = await python.post(
+            "/api/search",
+            { query, mode: searchMode, limit, document_ids: scope },
+            { timeout: searchMode === "semantic" ? 180_000 : 30_000 }
         );
-
-        res.json(response.data);
-
+        res.json(data);
+    } catch (err) {
+        res.status(502).json({ success: false, message: pythonError(err) });
     }
-
-    catch (err) {
-
-        res.status(500).json({
-
-            success: false,
-
-            message: err.response?.data?.detail || err.message
-
-        });
-
-    }
-
-};
+});
