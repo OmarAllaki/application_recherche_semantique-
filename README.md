@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/OmarAllaki/application_recherche_semantique-/actions/workflows/ci.yml/badge.svg)](https://github.com/OmarAllaki/application_recherche_semantique-/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-indigo.svg)](LICENSE)
-[![PostgreSQL + pgvector](https://img.shields.io/badge/PostgreSQL_16-pgvector_HNSW-336791)](https://github.com/pgvector/pgvector)
+[![PostgreSQL + pgvector](https://img.shields.io/badge/PostgreSQL_15-pgvector_HNSW-336791)](https://github.com/pgvector/pgvector)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED)](docker-compose.yml)
 
 Plateforme complète de **recherche documentaire hybride** (mots-clés + sémantique vectorielle) et d'**assistant RAG** (*Retrieval-Augmented Generation*), propulsée par **PostgreSQL + pgvector**, **FastAPI**, **Ollama**, **Node.js / Express** et **React / Vite**.
@@ -46,7 +46,7 @@ Importez vos fichiers **PDF, DOCX ou TXT** (ou exploitez un corpus dans `documen
 | `frontend` | React 19, Vite 8, Tailwind CSS v4, React Router 7, Chart.js, Nginx | `5173` |
 | `backend` | Node.js 20, Express 5, `pg` (pool), JWT, Helmet, Rate-Limit, Compression, Multer | `5000` |
 | `python-ai` | Python 3.12, FastAPI, `psycopg2` (`ThreadedConnectionPool`), `pgvector`, PyMuPDF, `python-docx` | `8000` |
-| `postgres` | PostgreSQL 16 + `pgvector` (HNSW) + `pg_trgm` + Full-Text `tsvector` | `5433` |
+| `postgres` | PostgreSQL 15 + `pgvector` (HNSW) + `pg_trgm` + Full-Text `tsvector` | `5433` |
 | `ollama` | Ollama (`nomic-embed-text` + `llama3`, téléchargés automatiquement par `ollama-init`) | `11434` |
 
 ---
