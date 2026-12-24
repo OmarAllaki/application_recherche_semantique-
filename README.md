@@ -214,10 +214,6 @@ cd frontend && npm run lint && npm run build
 ├── frontend/                  # Interface React 19 + Vite 8 + Tailwind v4 + Nginx
 ├── documents_pdf/             # Corpus PDF monté en lecture seule
 └── docker-compose.yml         # Orchestration complète (Postgres, Ollama GPU, Backend, AI, Web)
-```
 
----
 
-## 📄 Licence
 
-Distribué sous licence [MIT](LICENSE).
